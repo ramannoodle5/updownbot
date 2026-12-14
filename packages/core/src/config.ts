@@ -1,0 +1,31 @@
+import type { FeeModel, ScalpRule } from './types';
+
+export interface GradeRule {
+  minP: number;
+  minAgree: number;
+}
+
+const config = {
+  minEdge: 0.04,
+  earliestSec: 5,
+  cutoffSec: { '5m': 60, '15m': 180 } as const,
+  warnBelowP: 0.45,
+  lockInBid: 0.9,
+  entryDelaySec: 10,
+  entryStakeUsd: 100,
+  staleFeedMs: 3000,
+  freeDelaySec: 900,
+  grades: {
+    'A+': { minP: 0.7, minAgree: 0.7 },
+    A: { minP: 0.64, minAgree: 0.62 },
+    B: { minP: 0.58, minAgree: 0.55 },
+  } as Record<'A+' | 'A' | 'B', GradeRule>,
+  bigTradeUsd: 250000,
+  /** Only implemented venue; setting exists so Polymarket US can be added (§6.4). */
+  venue: 'polymarket-intl' as 'polymarket-intl',
+  scalpRules: [] as ScalpRule[], // Task 8
+  feeModel: {} as FeeModel, // Task 6
+};
+
+export type Config = typeof config;
+export default config;
