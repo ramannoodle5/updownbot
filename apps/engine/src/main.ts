@@ -1,15 +1,19 @@
 import { createServer } from 'node:http';
 import process from 'node:process';
+import type { PublishedCall } from '@dexup/core';
 import { Bus } from './bus.ts';
 import { createDb, type Db } from './db/client.ts';
 import * as repo from './db/repo.ts';
 import { Health, parsePrimaryVenues } from './feeds/health.ts';
 import { FeedHub } from './feeds/hub.ts';
 import { Gateway, toResultSummary } from './gateway.ts';
+import { githubClient, startHashPublisher } from './hashPublisher.ts';
 import { ClobBooks } from './polymarket/clob.ts';
-import { waitForMarket } from './polymarket/gamma.ts';
+import { marketOutcome, waitForMarket } from './polymarket/gamma.ts';
 import { ChainlinkTwap } from './polymarket/rtds.ts';
-import { Runner, type RunnerRepo } from './runner.ts';
+import { startResolver } from './resolver.ts';
+import { Runner, type RunnerHooks, type RunnerRepo } from './runner.ts';
+import { ScalpRunner } from './scalpRunner.ts';
 
 /**
  * Ticks run this long after each second boundary. Trades are bucketed by exchange timestamp and
@@ -61,6 +65,23 @@ async function main(): Promise<void> {
   const chainlink = new ChainlinkTwap();
   const bus = new Bus();
   const { db, close } = createDb(url);
+
+  // Shadow scalps (admin-only): opened at the entry fill, stepped every tick, settled by the resolver.
+  const scalps = new ScalpRunner({ books, insertScalp: (row) => repo.insertScalp(db, row) });
+  const calledTokens = new Map<string, { call: PublishedCall; tokenId: string }>();
+  const hooks: RunnerHooks = {
+    onCallout: (call, ctx) => {
+      calledTokens.set(call.id, { call, tokenId: ctx.tokenId });
+      if (calledTokens.size > 50) calledTokens.delete(calledTokens.keys().next().value!);
+    },
+    onEntryFill: (callId, price) => {
+      const c = calledTokens.get(callId);
+      calledTokens.delete(callId);
+      if (c) scalps.start(c.call, price, c.tokenId);
+    },
+    onTick: (nowSec) => scalps.tick(nowSec),
+  };
+
   const runner = new Runner({
     hub,
     health,
@@ -70,7 +91,7 @@ async function main(): Promise<void> {
     repo: bindRepo(db),
     bus,
     publicMode: process.env.PUBLIC_MODE,
-    // TODO(Task 14): hooks.onCallout / onEntryFill start shadow scalps; start the resolver next to the gateway.
+    hooks,
     // TODO(Task 15): hooks.onCallout / onEvent send web push.
   });
   log(`PUBLIC_MODE=${process.env.PUBLIC_MODE === 'true' ? 'true' : 'false (paper mode: callouts admin-only)'}`);
@@ -93,6 +114,21 @@ async function main(): Promise<void> {
     },
   });
   await gateway.start();
+  const resolver = startResolver({
+    pendingCallouts: (nowSec) => repo.pendingCallouts(db, 0, nowSec),
+    marketOutcome: (slug) => marketOutcome(slug),
+    resolveCallout: (id, outcome, pnl) => repo.resolveCallout(db, id, outcome, pnl),
+    bus,
+    onSettled: (row, result) => scalps.settle(row.id, result === 'VOID' ? null : result === row.direction),
+  });
+  const { GITHUB_TOKEN, HASH_REPO } = process.env;
+  const hashes = startHashPublisher({
+    lastDailyHash: () => repo.lastDailyHash(db),
+    calloutsForDay: (day) => repo.calloutsForDay(db, day, { publicOnly: true }),
+    insertDailyHash: (row) => repo.insertDailyHash(db, row),
+    setDailyHashUrl: (day, url) => repo.setDailyHashUrl(db, day, url),
+    github: GITHUB_TOKEN && HASH_REPO ? githubClient({ token: GITHUB_TOKEN, repo: HASH_REPO }) : null,
+  });
 
   const port = Number(process.env.HEALTH_PORT ?? 8081);
   const server = createServer((req, res) => {
@@ -137,6 +173,8 @@ async function main(): Promise<void> {
     }, SHUTDOWN_TIMEOUT_MS).unref();
     if (timer) clearTimeout(timer);
     server.close();
+    resolver.stop();
+    hashes.stop();
     await gateway.close();
     hub.stop();
     books.stop();
@@ -144,6 +182,7 @@ async function main(): Promise<void> {
     runner.stop();
     await inFlight;
     await runner.flush();
+    await scalps.flush();
     await close();
     process.exit(0);
   };

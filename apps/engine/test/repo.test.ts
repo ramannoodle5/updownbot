@@ -4,7 +4,7 @@ import { sql } from 'drizzle-orm';
 import { createDb, type Db } from '../src/db/client.ts';
 import {
   calloutsForDay, getKillSwitch, insertCallout, insertDailyHash, lastDailyHash, pendingCallouts, planFor,
-  calloutById, recentBars1s, recentResults, resolveCallout, setEntryFill, upsertBars1s,
+  calloutById, recentBars1s, setDailyHashUrl, recentResults, resolveCallout, setEntryFill, upsertBars1s,
 } from '../src/db/repo.ts';
 import { engineState, profiles } from '../src/db/schema.ts';
 
@@ -131,6 +131,10 @@ describe.skipIf(!process.env.DATABASE_URL)('repo', () => {
     await insertDailyHash(db, { day: '2027-01-14', prevHash: 'g', hash: 'h1', count: 3 });
     await insertDailyHash(db, { day: '2027-01-15', prevHash: 'h1', hash: 'h2', count: 4 });
     expect((await lastDailyHash(db))?.hash).toBe('h2');
+    expect((await lastDailyHash(db))?.githubUrl).toBeNull();
+    await setDailyHashUrl(db, '2027-01-15', 'https://u1');
+    await setDailyHashUrl(db, '2027-01-15', 'https://u2'); // set once
+    expect((await lastDailyHash(db))?.githubUrl).toBe('https://u1');
   });
 
   it('calloutById and recentResults (settled only, newest first, public/time filters)', async () => {

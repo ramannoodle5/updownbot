@@ -1,0 +1,117 @@
+import { takerFee } from '@dexup/core';
+import { describe, expect, it } from 'vitest';
+import { Bus, type LiveMessage } from '../src/bus.ts';
+import type { CalloutRow } from '../src/db/repo.ts';
+import type { MarketResult } from '../src/polymarket/gamma.ts';
+import { UNRESOLVED_WARN_SEC, holdPnl, startResolver } from '../src/resolver.ts';
+import { calloutRow } from './fixtures/calloutRow.ts';
+
+function setup(rows: CalloutRow[], outcomes: Record<string, MarketResult | null>, nowSec: number) {
+  const bus = new Bus();
+  const msgs: LiveMessage[] = [];
+  bus.on('message', (m) => msgs.push(m));
+  const resolved: [string, string, number][] = [];
+  const settled: [string, MarketResult][] = [];
+  const asked: string[] = [];
+  const logs: string[] = [];
+  let now = nowSec;
+  const pending = new Map(rows.map((r) => [r.id, r]));
+  const resolver = startResolver({
+    pendingCallouts: async (n) => [...pending.values()].filter((r) => r.windowEnd <= n),
+    marketOutcome: async (slug) => {
+      asked.push(slug);
+      return outcomes[slug] ?? null;
+    },
+    resolveCallout: async (id, outcome, pnl) => {
+      resolved.push([id, outcome, pnl]);
+      pending.delete(id);
+      return true;
+    },
+    bus,
+    onSettled: (row, result) => void settled.push([row.id, result]),
+    nowSec: () => now,
+    everyMs: 0, // no timer: tests drive runOnce
+    log: (m) => void logs.push(m),
+  });
+  return { resolver, msgs, resolved, settled, asked, logs, setNow: (s: number) => void (now = s) };
+}
+
+describe('resolver', () => {
+  it('holdPnl: $100 at the entry, entry fee charged on both outcomes', () => {
+    const shares = 100 / 0.52;
+    const fee = takerFee(0.52) * shares;
+    expect(holdPnl(0.52, true)).toBeCloseTo(shares - 100 - fee, 12);
+    expect(holdPnl(0.52, false)).toBeCloseTo(-100 - fee, 12);
+  });
+
+  it('UP outcome on UP call → WIN with pnl', async () => {
+    const up = calloutRow();
+    const down = calloutRow({ id: 'd', slug: 'd', direction: 'DOWN', entryFill: null, askAtPublish: 0.4 });
+    const s = setup([up, down], { [up.slug]: 'UP', d: 'UP' }, up.windowEnd + 130);
+    await s.resolver.runOnce();
+    expect(s.resolved).toEqual([
+      [up.id, 'WIN', holdPnl(0.52, true)],
+      [down.id, 'LOSS', holdPnl(0.4, false)], // no entry fill → ask at publish
+    ]);
+    expect(s.msgs).toEqual([
+      { t: 'result', callId: up.id, outcome: 'WIN' },
+      { t: 'result', callId: 'd', outcome: 'LOSS' },
+    ]);
+    expect(s.settled).toEqual([[up.id, 'UP'], ['d', 'UP']]);
+  });
+
+  it('void market → VOID, excluded', async () => {
+    const row = calloutRow();
+    const s = setup([row], { [row.slug]: 'VOID' }, row.windowEnd + 200);
+    await s.resolver.runOnce();
+    expect(s.resolved).toEqual([[row.id, 'VOID', 0]]); // not LOSS: no pnl, out of the win rate
+    expect(s.msgs).toEqual([{ t: 'result', callId: row.id, outcome: 'VOID' }]);
+    expect(s.settled).toEqual([[row.id, 'VOID']]);
+  });
+
+  it('unresolved stays pending and retries', async () => {
+    const row = calloutRow();
+    const outcomes: Record<string, MarketResult | null> = {};
+    const s = setup([row], outcomes, row.windowEnd - 1);
+    await s.resolver.runOnce();
+    expect(s.asked).toEqual([]); // window not over yet
+
+    s.setNow(row.windowEnd + 15);
+    await s.resolver.runOnce(); // Gamma lags: not resolved yet
+    s.setNow(row.windowEnd + 30);
+    await s.resolver.runOnce();
+    expect(s.asked).toEqual([row.slug, row.slug]);
+    expect(s.resolved).toEqual([]);
+    expect(s.msgs).toEqual([]);
+    expect(s.logs.filter((l) => /unresolved/.test(l))).toEqual([]);
+
+    expect(UNRESOLVED_WARN_SEC).toBe(1800);
+    s.setNow(row.windowEnd + 1800);
+    await s.resolver.runOnce();
+    s.setNow(row.windowEnd + 1815);
+    await s.resolver.runOnce();
+    expect(s.logs.filter((l) => /unresolved/.test(l))).toHaveLength(1); // warned once, still retrying
+    expect(s.asked).toHaveLength(4);
+
+    outcomes[row.slug] = 'DOWN';
+    await s.resolver.runOnce();
+    expect(s.resolved).toEqual([[row.id, 'LOSS', holdPnl(0.52, false)]]);
+  });
+
+  it('a failing lookup or write is logged and retried, never thrown', async () => {
+    const row = calloutRow();
+    const s = setup([row], {}, row.windowEnd + 60);
+    const r = startResolver({
+      pendingCallouts: async () => [row],
+      marketOutcome: async () => {
+        throw new Error('gamma down');
+      },
+      resolveCallout: async () => true,
+      bus: new Bus(),
+      everyMs: 0,
+      log: (m) => void s.logs.push(m),
+    });
+    await expect(r.runOnce()).resolves.toBeUndefined();
+    expect(s.logs.some((l) => /gamma down/.test(l))).toBe(true);
+  });
+});

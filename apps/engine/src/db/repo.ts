@@ -132,3 +132,8 @@ export async function recentResults(
   if (opts.publishedBeforeSec !== undefined) conds.push(lte(callouts.publishedAt, new Date(opts.publishedBeforeSec * 1000)));
   return db.select().from(callouts).where(and(...conds)).orderBy(desc(callouts.publishedAt)).limit(opts.limit);
 }
+
+/** Records where a day's hash was committed (set once). */
+export async function setDailyHashUrl(db: Db, day: string, url: string): Promise<void> {
+  await db.update(dailyHashes).set({ githubUrl: url }).where(and(eq(dailyHashes.day, day), isNull(dailyHashes.githubUrl)));
+}
