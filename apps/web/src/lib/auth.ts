@@ -1,0 +1,39 @@
+import 'server-only';
+import { cookies } from 'next/headers';
+import { planFor } from '../../../engine/src/db/repo.ts';
+import { getDb } from './db/client';
+import { isAdminEmail, supabaseEnv } from './env';
+import { createSupabaseServer } from './supabase/server';
+
+export interface SessionPlan {
+  userId: string | null;
+  plan: 'free' | 'pro';
+  isAdmin: boolean;
+}
+
+export interface Viewer extends SessionPlan {
+  /** False when Supabase env vars are missing: pages show a setup notice. */
+  configured: boolean;
+  email: string | null;
+}
+
+/** The signed-in user (verified with Supabase), their plan and admin flag. */
+export async function getViewer(): Promise<Viewer> {
+  // Always a request-time read, so a prerender never bakes in "signed out" or "not configured".
+  await cookies();
+  const anon: Viewer = { configured: !!supabaseEnv(), userId: null, email: null, plan: 'free', isAdmin: false };
+  const supabase = await createSupabaseServer();
+  if (!supabase) return anon;
+  const { data, error } = await supabase.auth.getUser();
+  const user = data?.user;
+  if (error || !user) return anon;
+  const db = getDb();
+  const plan = db ? await planFor(db, user.id) : 'free';
+  const email = user.email ?? null;
+  return { configured: true, userId: user.id, email, plan, isAdmin: isAdminEmail(email) };
+}
+
+export async function getSessionPlan(): Promise<SessionPlan> {
+  const v = await getViewer();
+  return { userId: v.userId, plan: v.plan, isAdmin: v.isAdmin };
+}

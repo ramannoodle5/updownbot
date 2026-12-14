@@ -1,0 +1,163 @@
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { calibration, holdVsScalp } from '../src/lib/admin';
+import { gateStatus, wilson, type GateRow } from '../src/lib/gate';
+import { engineState, hiddenSignals, scalpResults } from '../src/lib/db/schema';
+import { callRow, insertCalls } from './helpers/calls';
+
+function rows(n: number, wins: number, over: Partial<GateRow> = {}): GateRow[] {
+  return Array.from({ length: n }, (_, i) => ({
+    grade: 'A', outcome: i < wins ? 'WIN' : 'LOSS', pnlUsd: i < wins ? 60 : -100, ...over,
+  }));
+}
+
+describe('wilson', () => {
+  it('wilson 90% for 70/100 ≈ [0.62, 0.77]', () => {
+    const [lo, hi] = wilson(70, 100);
+    expect(lo).toBeCloseTo(0.62, 2);
+    expect(hi).toBeCloseTo(0.77, 2);
+  });
+
+  it('n = 0 gives the widest interval', () => {
+    expect(wilson(0, 0)).toEqual([0, 1]);
+  });
+});
+
+describe('gateStatus', () => {
+  it('gate fails under 100 calls', () => {
+    const g = gateStatus(rows(99, 66));
+    expect(g.A.n).toBe(99);
+    expect(g.A.pass).toBe(false);
+  });
+
+  it('gate passes for A with 110 calls at 0.66 and positive roi', () => {
+    const g = gateStatus(rows(110, 73)); // 73/110 = 0.664; ROI = (73·60 − 37·100)/11000 > 0
+    expect(g.A).toMatchObject({ n: 110, bandLow: 0.64, bandHigh: 0.7, pass: true });
+    expect(g.A.winRate).toBeCloseTo(0.6636, 3);
+    expect(g.A.roiPct).toBeGreaterThan(0);
+    expect(g.A.wilsonLow).toBeLessThan(0.66);
+    expect(g.A.wilsonHigh).toBeGreaterThan(0.66);
+  });
+
+  it('fails when ROI is not positive even if the win rate fits', () => {
+    const g = gateStatus(rows(110, 73, { pnlUsd: -1 }));
+    expect(g.A.pass).toBe(false);
+  });
+
+  it('fails when the interval misses the band', () => {
+    const g = gateStatus(rows(400, 360)); // 0.90 → interval far above A's [0.64, 0.70]
+    expect(g.A.wilsonLow).toBeGreaterThan(0.7);
+    expect(g.A.pass).toBe(false);
+  });
+
+  it('counts paper (non-public) calls; skips VOID and pending; bands per grade', () => {
+    const g = gateStatus([
+      ...rows(3, 2, { grade: 'B' }),
+      { grade: 'B', outcome: 'VOID', pnlUsd: 0 },
+      { grade: 'B', outcome: null, pnlUsd: null },
+    ]);
+    expect(g.B).toMatchObject({ n: 3, bandLow: 0.58, bandHigh: 0.64 });
+    expect(g['A+']).toMatchObject({ n: 0, bandLow: 0.7, bandHigh: 1, pass: false });
+  });
+});
+
+describe('calibration', () => {
+  it('buckets p by decile and compares with what happened', () => {
+    const t = calibration([
+      { p: 0.61, outcome: 'WIN' }, { p: 0.65, outcome: 'LOSS' }, { p: 0.72, outcome: 'WIN' }, { p: 0.75, outcome: 'VOID' },
+      { p: 0.7, outcome: null },
+    ]);
+    expect(t).toEqual([
+      { from: 0.6, to: 0.7, n: 2, avgP: 0.63, actual: 0.5 },
+      { from: 0.7, to: 0.8, n: 1, avgP: 0.72, actual: 1 },
+    ]);
+  });
+});
+
+describe('holdVsScalp', () => {
+  it('compares hold P&L with each scalp rule per grade × market', () => {
+    const t = holdVsScalp(
+      [
+        { id: 'a', grade: 'A', kind: '5m', outcome: 'WIN', pnlUsd: 80 },
+        { id: 'b', grade: 'A', kind: '5m', outcome: 'LOSS', pnlUsd: -100 },
+        { id: 'c', grade: 'B', kind: '15m', outcome: null, pnlUsd: null },
+      ],
+      [
+        { calloutId: 'a', ruleId: '5m-a', pnlUsd: 20 },
+        { calloutId: 'b', ruleId: '5m-a', pnlUsd: -15 },
+        { calloutId: 'b', ruleId: '5m-b', pnlUsd: -20 },
+      ],
+    );
+    expect(t).toEqual([
+      { grade: 'A', kind: '5m', n: 2, holdPnl: -20, rules: { '5m-a': { n: 2, pnl: 5 }, '5m-b': { n: 1, pnl: -20 } } },
+    ]);
+  });
+});
+
+describe('admin API auth', () => {
+  const routes = ['killswitch', 'gate', 'scalps', 'hidden'] as const;
+  beforeEach(() => vi.resetModules());
+  afterEach(() => {
+    vi.doUnmock('../src/lib/auth');
+    vi.doUnmock('../src/lib/db/client');
+  });
+
+  it('admin API returns 403 for non-admin', async () => {
+    vi.doMock('../src/lib/auth', () => ({ getSessionPlan: async () => ({ userId: 'u-1', plan: 'pro', isAdmin: false }) }));
+    vi.doMock('../src/lib/db/client', () => ({ getDb: () => { throw new Error('must not touch the db'); } }));
+    for (const r of routes) {
+      const mod = await import(`../src/app/api/admin/${r}/route.ts`);
+      expect((await mod.GET(new Request(`http://x/api/admin/${r}`))).status).toBe(403);
+    }
+    const { POST } = await import('../src/app/api/admin/killswitch/route');
+    const res = await POST(new Request('http://x/api/admin/killswitch', { method: 'POST', body: JSON.stringify({ on: true }) }));
+    expect(res.status).toBe(403);
+  });
+
+  it('signed-out visitors get 403 too', async () => {
+    vi.doMock('../src/lib/auth', () => ({ getSessionPlan: async () => ({ userId: null, plan: 'free', isAdmin: false }) }));
+    const { GET } = await import('../src/app/api/admin/gate/route');
+    expect((await GET(new Request('http://x/api/admin/gate'))).status).toBe(403);
+  });
+});
+
+describe.skipIf(!process.env.DATABASE_URL)('admin API (db)', () => {
+  let ctx: Awaited<ReturnType<typeof import('./helpers/tempDb').createTempDb>>;
+  beforeAll(async () => {
+    ctx = await (await import('./helpers/tempDb')).createTempDb(process.env.DATABASE_URL!);
+    await insertCalls(ctx.db, [callRow({ id: 'pub', grade: 'A' }), callRow({ id: 'paper', grade: 'A', public: false, outcome: 'LOSS', pnlUsd: -100 })]);
+    await ctx.db.insert(scalpResults).values({ calloutId: 'paper', ruleId: '5m-a', entry: 0.55, exit: 0.4, reason: 'SL', pnlUsd: -30 });
+    await ctx.db.insert(hiddenSignals).values({ kind: '5m', slug: 's', at: new Date(), direction: 'UP', grade: 'C', p: 0.55, agree: 0.5, edge: 0.01, reason: 'grade below B' });
+  });
+  afterAll(() => ctx?.close());
+  beforeEach(() => {
+    vi.resetModules();
+    vi.doMock('../src/lib/auth', () => ({ getSessionPlan: async () => ({ userId: 'admin', plan: 'pro', isAdmin: true }) }));
+    vi.doMock('../src/lib/db/client', () => ({ getDb: () => ctx.db }));
+  });
+  afterEach(() => {
+    vi.doUnmock('../src/lib/auth');
+    vi.doUnmock('../src/lib/db/client');
+  });
+
+  it('kill switch toggles engine_state.kill_switch', async () => {
+    const { GET, POST } = await import('../src/app/api/admin/killswitch/route');
+    expect(await (await GET(new Request('http://x'))).json()).toEqual({ on: false });
+    const post = (body: unknown) => POST(new Request('http://x', { method: 'POST', body: JSON.stringify(body) }));
+    expect((await post({ on: 'yes' })).status).toBe(400);
+    expect(await (await post({ on: true })).json()).toEqual({ on: true });
+    const row = await ctx.db.select().from(engineState);
+    expect(row).toEqual([{ key: 'kill_switch', value: true }]);
+    expect(await (await post({ on: false })).json()).toEqual({ on: false });
+  });
+
+  it('gate counts paper calls; scalps and hidden are admin-only data', async () => {
+    const gate = await (await (await import('../src/app/api/admin/gate/route')).GET(new Request('http://x'))).json();
+    expect(gate.grades.A.n).toBe(2);
+    expect(gate.publicMode).toBe(false);
+    const scalps = await (await (await import('../src/app/api/admin/scalps/route')).GET(new Request('http://x'))).json();
+    expect(scalps.rows).toEqual([{ grade: 'A', kind: '5m', n: 2, holdPnl: -18.18, rules: { '5m-a': { n: 1, pnl: -30 } } }]);
+    const hidden = await (await (await import('../src/app/api/admin/hidden/route')).GET(new Request('http://x'))).json();
+    expect(hidden.rows).toHaveLength(1);
+    expect(hidden.rows[0]).toMatchObject({ grade: 'C', reason: 'grade below B' });
+  });
+});

@@ -1,0 +1,167 @@
+import 'server-only';
+import { and, count, desc, eq, gte, inArray, isNotNull, lte, type SQL } from 'drizzle-orm';
+import type { WebDb } from '../db/client';
+import { callouts, dailyHashes } from '../db/schema';
+import { publicCutoff, SHOWN_GRADES, type ShownGrade, type StatRow } from '../stats';
+
+/**
+ * The only path from the database to public pages, the results API, CSV and share cards.
+ * Every query here is limited to public calls of a shown grade published at least
+ * `freeDelaySec` ago. It never reads scalp results, hidden signals or indicator votes.
+ */
+
+export interface PublicCall {
+  id: string;
+  kind: string;
+  slug: string;
+  windowStart: number;
+  windowEnd: number;
+  publishedAt: Date;
+  direction: 'UP' | 'DOWN';
+  grade: ShownGrade;
+  p: number;
+  agree: number;
+  reasons: string[];
+  askAtPublish: number;
+  maxPrice: number;
+  edge: number;
+  priceToBeat: number;
+  modelVersion: string;
+  entryFill: number | null;
+  outcome: 'WIN' | 'LOSS' | 'VOID' | null;
+  resolvedAt: Date | null;
+  pnlUsd: number | null;
+}
+
+const cols = {
+  id: callouts.id,
+  kind: callouts.kind,
+  slug: callouts.slug,
+  windowStart: callouts.windowStart,
+  windowEnd: callouts.windowEnd,
+  publishedAt: callouts.publishedAt,
+  direction: callouts.direction,
+  grade: callouts.grade,
+  p: callouts.p,
+  agree: callouts.agree,
+  reasons: callouts.reasons,
+  askAtPublish: callouts.askAtPublish,
+  maxPrice: callouts.maxPrice,
+  edge: callouts.edge,
+  priceToBeat: callouts.priceToBeat,
+  modelVersion: callouts.modelVersion,
+  entryFill: callouts.entryFill,
+  outcome: callouts.outcome,
+  resolvedAt: callouts.resolvedAt,
+  pnlUsd: callouts.pnlUsd,
+};
+
+type Selected = { [K in keyof typeof cols]: (typeof callouts.$inferSelect)[K] };
+
+/** Copies only the public fields (drops votes, the public flag and anything else). */
+export function toPublicCall(r: Selected): PublicCall {
+  return {
+    id: r.id,
+    kind: r.kind,
+    slug: r.slug,
+    windowStart: r.windowStart,
+    windowEnd: r.windowEnd,
+    publishedAt: r.publishedAt,
+    direction: r.direction === 'DOWN' ? 'DOWN' : 'UP',
+    grade: r.grade as ShownGrade,
+    p: r.p,
+    agree: r.agree,
+    reasons: r.reasons,
+    askAtPublish: r.askAtPublish,
+    maxPrice: r.maxPrice,
+    edge: r.edge,
+    priceToBeat: r.priceToBeat,
+    modelVersion: r.modelVersion,
+    entryFill: r.entryFill,
+    outcome: r.outcome,
+    resolvedAt: r.resolvedAt,
+    pnlUsd: r.pnlUsd,
+  };
+}
+
+function visible(now: Date): SQL {
+  return and(
+    eq(callouts.public, true),
+    lte(callouts.publishedAt, publicCutoff(now)),
+    inArray(callouts.grade, [...SHOWN_GRADES]),
+  )!;
+}
+
+export interface CallFilters {
+  kind?: '5m' | '15m';
+  grade?: ShownGrade;
+  model?: string;
+  from?: Date;
+  to?: Date;
+}
+
+function filterConds(f: CallFilters): SQL[] {
+  const c: SQL[] = [];
+  if (f.kind) c.push(eq(callouts.kind, f.kind));
+  if (f.grade) c.push(eq(callouts.grade, f.grade));
+  if (f.model) c.push(eq(callouts.modelVersion, f.model));
+  if (f.from) c.push(gte(callouts.publishedAt, f.from));
+  if (f.to) c.push(lte(callouts.publishedAt, f.to));
+  return c;
+}
+
+export async function getPublicCall(db: WebDb, id: string, now = new Date()): Promise<PublicCall | null> {
+  const r = await db.select(cols).from(callouts).where(and(eq(callouts.id, id), visible(now))).limit(1);
+  return r[0] ? toPublicCall(r[0]) : null;
+}
+
+export async function listPublicCalls(
+  db: WebDb,
+  filters: CallFilters,
+  paging: { page: number; pageSize: number },
+  now = new Date(),
+): Promise<{ rows: PublicCall[]; total: number }> {
+  const where = and(visible(now), ...filterConds(filters));
+  const page = Math.max(1, Math.floor(paging.page));
+  const [rows, totals] = await Promise.all([
+    db.select(cols).from(callouts).where(where)
+      .orderBy(desc(callouts.publishedAt), desc(callouts.id))
+      .limit(paging.pageSize).offset((page - 1) * paging.pageSize),
+    db.select({ n: count() }).from(callouts).where(where),
+  ]);
+  return { rows: rows.map(toPublicCall), total: Number(totals[0]?.n ?? 0) };
+}
+
+/** Rows for `summarize` (it re-applies the same visibility rules). */
+export async function publicStatRows(db: WebDb, now = new Date()): Promise<StatRow[]> {
+  const rows = await db.select({
+    public: callouts.public,
+    outcome: callouts.outcome,
+    pnlUsd: callouts.pnlUsd,
+    grade: callouts.grade,
+    kind: callouts.kind,
+    modelVersion: callouts.modelVersion,
+    publishedAt: callouts.publishedAt,
+  }).from(callouts).where(visible(now));
+  return rows;
+}
+
+/** Latest settled public calls (for the landing page). */
+export async function recentPublicCalls(db: WebDb, limit: number, now = new Date()): Promise<PublicCall[]> {
+  const rows = await db.select(cols).from(callouts)
+    .where(and(visible(now), isNotNull(callouts.outcome)))
+    .orderBy(desc(callouts.publishedAt), desc(callouts.id)).limit(limit);
+  return rows.map(toPublicCall);
+}
+
+/** Model versions that appear in the public record (for the filter menu). */
+export async function publicModelVersions(db: WebDb, now = new Date()): Promise<string[]> {
+  const rows = await db.selectDistinct({ v: callouts.modelVersion }).from(callouts).where(visible(now));
+  return rows.map((r) => r.v).sort();
+}
+
+export type DailyHash = typeof dailyHashes.$inferSelect;
+
+export async function listDailyHashes(db: WebDb, limit: number): Promise<DailyHash[]> {
+  return db.select().from(dailyHashes).orderBy(desc(dailyHashes.day)).limit(limit);
+}
