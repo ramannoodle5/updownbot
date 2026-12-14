@@ -90,6 +90,11 @@ export async function prune1s(db: Db, beforeSec: number): Promise<void> {
   await db.delete(bars1s).where(lt(bars1s.t, beforeSec));
 }
 
+/** Stored 1m bars with t >= sinceSec, oldest first (the runner's 1m warm-up). */
+export async function recentBars1m(db: Db, sinceSec: number): Promise<BarRow[]> {
+  return db.select().from(bars1m).where(gte(bars1m.t, sinceSec)).orderBy(asc(bars1m.t));
+}
+
 /** Deletes 1m bars with t < beforeSec. Price bars only: the call record is never pruned. */
 export async function prune1m(db: Db, beforeSec: number): Promise<void> {
   await db.delete(bars1m).where(lt(bars1m.t, beforeSec));

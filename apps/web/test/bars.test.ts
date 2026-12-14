@@ -74,6 +74,15 @@ describe('folding live 1s bars into any interval', () => {
     expect(resampleTo(ms, 900)).toEqual([b(T, 10, 15, 9, 14, 2, 4), b(T + 900, 14, 14, 13, 13)]);
   });
 
+  it('withLive folds many seconds into the tail without touching the history objects', () => {
+    const history = [b(T, 100, 100, 100, 100, 0, 0)];
+    const frozen = Object.freeze({ ...history[0]! });
+    const live = Array.from({ length: 900 }, (_, i) => b(T + i, 100, 100 + i, 100 - i, 100 + i, 1, 1));
+    const out = withLive([frozen], live, 3600, T);
+    expect(out).toEqual([b(T, 100, 999, -799, 999, 900, 900)]);
+    expect(frozen).toEqual(history[0]);
+  });
+
   it('withLive appends only the 1s bars the history does not cover yet (t >= through)', () => {
     const history = [b(T, 100, 110, 95, 105, 10, 10)]; // 1h candle from stored minutes up to T + 120
     const live = [b(T + 60, 1, 999, 1, 1), b(T + 120, 105, 112, 104, 111), b(T + 3600, 111, 113, 110, 112)];
@@ -109,6 +118,17 @@ describe('createTtlCache', () => {
     expect(await cache.get('k', 5000, load)).toBe(1);
     now = 5000;
     expect(await cache.get('k', 5000, load)).toBe(2);
+  });
+
+  it('evicts expired entries on access, so old keys do not pile up', async () => {
+    let now = 0;
+    const cache = createTtlCache<number>(() => now);
+    await cache.get('a', 1000, async () => 1);
+    await cache.get('b', 5000, async () => 2);
+    expect(cache.size()).toBe(2);
+    now = 1000;
+    await cache.get('b', 5000, async () => 3);
+    expect(cache.size()).toBe(1); // 'a' expired and was dropped
   });
 
   it('does not keep a failed load', async () => {
@@ -157,14 +177,16 @@ describe.skipIf(!process.env.DATABASE_URL)('barsHistory (bars_1m aggregated in P
 });
 
 describe('GET /api/bars', () => {
-  let history: unknown;
-  let calls = 0;
+  let history: { interval: string; bars: OHLCV[]; through: number | null };
+  let calls: { interval: string; limit: number }[] = [];
   beforeEach(() => {
     vi.resetModules();
-    calls = 0;
-    history = { interval: '5m', bars: [b(T, 1, 2, 0.5, 1.5)], through: T + 60 };
+    calls = [];
+    history = { interval: '5m', bars: Array.from({ length: 288 }, (_, i) => b(T + i * 300, i, i, i, i)), through: T + 287 * 300 + 60 };
     vi.doMock('../src/lib/db/client', () => ({ getDb: () => ({}) }));
-    vi.doMock('../src/lib/queries/market', () => ({ barsHistory: async () => (calls++, history) }));
+    vi.doMock('../src/lib/queries/market', () => ({
+      barsHistory: async (_db: unknown, interval: string, limit: number) => (calls.push({ interval, limit }), history),
+    }));
   });
   afterEach(() => {
     vi.doUnmock('../src/lib/db/client');
@@ -178,7 +200,18 @@ describe('GET /api/bars', () => {
     expect(res.headers.get('cache-control')).toBe(`public, max-age=${barsCacheSec('5m')}, s-maxage=${barsCacheSec('5m')}`);
     expect(await res.json()).toEqual(history);
     await GET(new Request('http://x/api/bars?interval=5m'));
-    expect(calls).toBe(1);
+    expect(calls).toHaveLength(1);
+  });
+
+  it('caches one full 24 h result per interval and slices the limit from it', async () => {
+    const { GET } = await import('../src/app/api/bars/route');
+    for (const limit of [3, 10, 288, 50]) {
+      const res = await GET(new Request(`http://x/api/bars?interval=5m&limit=${limit}`));
+      const body = (await res.json()) as typeof history;
+      expect(body.bars).toEqual(history.bars.slice(-limit));
+      expect(body.through).toBe(history.through);
+    }
+    expect(calls).toEqual([{ interval: '5m', limit: 288 }]);
   });
 
   it('rejects unknown intervals', async () => {

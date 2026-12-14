@@ -1,8 +1,8 @@
-import { barsCacheSec, createTtlCache, parseBarsQuery, type BarsHistory } from '../../../lib/bars';
+import { barsCacheSec, candlesIn24h, createTtlCache, parseBarsQuery, type BarsHistory } from '../../../lib/bars';
 import { getDb } from '../../../lib/db/client';
 import { barsHistory } from '../../../lib/queries/market';
 
-/** One query per interval and limit per cache period, however many viewers. */
+/** One full 24 h query per interval (4 keys) per cache period, however many viewers; limits are sliced from it. */
 const cache = createTtlCache<BarsHistory>();
 
 /**
@@ -16,9 +16,10 @@ export async function GET(request: Request): Promise<Response> {
   if (!db) return Response.json({ error: 'database not configured' }, { status: 503 });
   const ttl = barsCacheSec(q.interval);
   try {
-    const data = await cache.get(`${q.interval}:${q.limit}`, ttl * 1000, () =>
-      barsHistory(db, q.interval, q.limit, Math.floor(Date.now() / 1000)),
+    const full = await cache.get(q.interval, ttl * 1000, () =>
+      barsHistory(db, q.interval, candlesIn24h(q.interval), Math.floor(Date.now() / 1000)),
     );
+    const data: BarsHistory = q.limit >= full.bars.length ? full : { ...full, bars: full.bars.slice(-q.limit) };
     return Response.json(data, { headers: { 'cache-control': `public, max-age=${ttl}, s-maxage=${ttl}` } });
   } catch (err) {
     console.error('api/bars: query failed', err);

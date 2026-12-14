@@ -6,7 +6,7 @@ import postgres from 'postgres';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BACKFILL_EVERY_MS, BACKFILL_SEC, BINANCE_KLINES, COINBASE_CANDLES, REQUEST_GAP_MS, SOURCES_KEY,
-  binanceBar, coinbaseBar, createBackfill, dbBackfillStore, mergeRanges, missingMinutes, planRequests, recentBars1m, startBackfill,
+  binanceBar, coinbaseBar, createBackfill, dbBackfillStore, mergeRanges, missingMinutes, planRequests, recentBars1m, startBackfill, toRanges,
   type BackfillStore, type MinuteRange,
 } from '../src/backfill.ts';
 import type { Db } from '../src/db/client.ts';
@@ -14,8 +14,10 @@ import type { BarRow } from '../src/db/repo.ts';
 import * as schema from '../src/db/schema.ts';
 
 const NOW_SEC = 1_800_000_030; // 30 s into a minute
-const LAST = Math.floor(NOW_SEC / 60) * 60 - 60; // newest closed minute
-const FIRST = Math.floor((NOW_SEC - BACKFILL_SEC) / 60) * 60;
+// Newest closed minute − 120 s: the engine writes its own just-closed minutes, so stay clear of them.
+const LAST = Math.floor(NOW_SEC / 60) * 60 - 60 - 120;
+// Rounded up, so the oldest minute does not drift in and out of the window every hour.
+const FIRST = Math.ceil((NOW_SEC - BACKFILL_SEC) / 60) * 60;
 
 /** A Binance USDⓈ-M kline: strings, open time in ms, taker buy base volume at index 9. */
 const kline = (t: number, c = 100_000): unknown[] => [
@@ -25,27 +27,33 @@ const kline = (t: number, c = 100_000): unknown[] => [
 const candle = (t: number, c = 100_000): number[] => [t, c - 10, c + 10, c - 5, c, 3.2];
 
 /** In-memory bars_1m with insert-if-absent semantics. */
-function memStore(seed: number[] = []): BackfillStore & { rows: Map<number, BarRow>; coinbase: MinuteRange[] } {
+function memStore(seed: number[] = []): BackfillStore & { rows: Map<number, BarRow>; coinbase: MinuteRange[]; sources: string[]; failInsert?: boolean } {
   const rows = new Map<number, BarRow>(seed.map((t) => [t, { t, o: 1, h: 1, l: 1, c: 1, buyVol: 1, sellVol: 1 }]));
   const coinbase: MinuteRange[] = [];
-  return {
+  const sources: string[] = [];
+  const store = {
     rows,
     coinbase,
-    minutes: async (from, to) => [...rows.keys()].filter((t) => t >= from && t <= to).sort((a, b) => a - b),
-    insert: async (bars) => {
+    sources,
+    failInsert: false,
+    minutes: async (from: number, to: number) => [...rows.keys()].filter((t) => t >= from && t <= to).sort((a, b) => a - b),
+    insert: async (bars: BarRow[], source: 'binance-fut' | 'coinbase') => {
+      if (store.failInsert) throw new Error('connection refused');
+      sources.push(source);
       const added: number[] = [];
       for (const b of bars) if (!rows.has(b.t)) { rows.set(b.t, b); added.push(b.t); }
+      if (source === 'coinbase' && added.length) coinbase.push(...toRanges(added.sort((a, b) => a - b)));
       return added;
     },
-    markCoinbase: async (ranges) => void coinbase.push(...ranges),
   };
+  return store;
 }
 
 type Handler = (url: URL) => { status: number; body?: unknown } | Error;
 
 /** A stubbed fetch serving klines/candles for the requested range; records each request and its clock time. */
 function stubFetch(clock: { ms: number }, handle: { binance?: Handler; coinbase?: Handler } = {}) {
-  const requests: { url: URL; atMs: number }[] = [];
+  const requests: { url: URL; atMs: number; signal?: AbortSignal | null }[] = [];
   const binanceDefault: Handler = (u) => {
     const start = Number(u.searchParams.get('startTime')) / 1000;
     const end = Number(u.searchParams.get('endTime')) / 1000;
@@ -61,9 +69,9 @@ function stubFetch(clock: { ms: number }, handle: { binance?: Handler; coinbase?
     for (let t = end; t >= start; t -= 60) out.push(candle(t)); // newest first
     return { status: 200, body: out };
   };
-  const fetch = vi.fn(async (input: string | URL) => {
+  const fetch = vi.fn(async (input: string | URL, init?: RequestInit) => {
     const url = new URL(String(input));
-    requests.push({ url, atMs: clock.ms });
+    requests.push({ url, atMs: clock.ms, signal: init?.signal });
     const r = (url.origin + url.pathname === BINANCE_KLINES ? handle.binance ?? binanceDefault : handle.coinbase ?? coinbaseDefault)(url);
     if (r instanceof Error) throw r;
     return new Response(JSON.stringify(r.body ?? { msg: 'nope' }), { status: r.status });
@@ -171,6 +179,7 @@ describe('createBackfill', () => {
     for (let i = 1; i < requests.length; i++) expect(requests[i]!.atMs - requests[i - 1]!.atMs).toBeGreaterThanOrEqual(REQUEST_GAP_MS);
     expect(store.rows.get(LAST)).toMatchObject({ buyVol: 0, sellVol: 0, c: 100_000 });
     expect(mergeRanges(store.coinbase)).toEqual([{ from: FIRST, to: LAST }]);
+    expect(new Set(store.sources)).toEqual(new Set(['coinbase']));
     expect(logs.filter((l) => /Binance/.test(l) && /451/.test(l))).toHaveLength(1);
 
     // Next hour: Binance is not asked again, and nothing more is logged about it.
@@ -188,16 +197,50 @@ describe('createBackfill', () => {
     expect((await bf.run()).coinbase).toBeGreaterThan(0);
   });
 
-  it('uses Coinbase for the rest of a run when Binance is unreachable, then retries Binance next run', async () => {
-    const store = memStore();
+  it('only 451/403 switch to Coinbase: a reset or 5xx is retried once after 5 s, then the gap waits for the next run', async () => {
+    for (const fail of [() => new Error('ECONNRESET'), () => ({ status: 500 }), () => ({ status: 429 }), () => ({ status: 418 })]) {
+      const store = memStore();
+      const { bf, requests, logs, sleeps } = setup(store, { binance: fail });
+      expect(await bf.run()).toEqual({ inserted: 0, binance: 0, coinbase: 0 });
+      expect(requests).toHaveLength(2); // the first try and one retry
+      expect(requests.every((r) => r.url.origin + r.url.pathname === BINANCE_KLINES)).toBe(true);
+      expect(sleeps).toContain(5000);
+      expect(logs.some((l) => /Binance klines failed/.test(l) && /next run/.test(l))).toBe(true);
+      expect(store.rows.size).toBe(0);
+    }
+  });
+
+  it('a failure that clears on the retry still fills the gap from Binance', async () => {
+    const store = memStore(missingMinutes([], FIRST, LAST).filter((t) => t !== LAST));
+    let n = 0;
+    const { bf } = setup(store, { binance: (u) => (n++ === 0 ? { status: 503 } : { status: 200, body: [kline(Number(u.searchParams.get('startTime')) / 1000)] }) });
+    expect(await bf.run()).toEqual({ inserted: 1, binance: 1, coinbase: 0 });
+    expect(store.sources).toEqual(['binance-fut']);
+  });
+
+  it('a Binance failure does not make the next run skip Binance', async () => {
+    const store = memStore(missingMinutes([], FIRST, LAST).filter((t) => t !== LAST));
     let down = true;
-    const { bf, requests } = setup(store, { binance: (u) => (down ? new Error('ECONNRESET') : { status: 200, body: [kline(Number(u.searchParams.get('startTime')) / 1000)] }) });
-    expect((await bf.run()).coinbase).toBeGreaterThan(0);
+    const { bf, requests } = setup(store, { binance: (u) => (down ? new Error('ETIMEDOUT') : { status: 200, body: [kline(Number(u.searchParams.get('startTime')) / 1000)] }) });
+    await bf.run();
     down = false;
-    store.rows.delete(LAST - 60);
-    const before = requests.length;
-    expect(await bf.run()).toMatchObject({ binance: 1, coinbase: 0 });
-    expect(requests[before]!.url.origin + requests[before]!.url.pathname).toBe(BINANCE_KLINES);
+    expect(await bf.run()).toEqual({ inserted: 1, binance: 1, coinbase: 0 });
+    expect(requests.at(-1)!.url.origin + requests.at(-1)!.url.pathname).toBe(BINANCE_KLINES);
+  });
+
+  it('gives every request a 10 s timeout', async () => {
+    const store = memStore(missingMinutes([], FIRST, LAST).filter((t) => t !== LAST));
+    const { bf, requests } = setup(store);
+    await bf.run();
+    expect(requests[0]!.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it('labels database errors as such (not as an exchange failure) and rejects the run', async () => {
+    const store = memStore();
+    store.failInsert = true;
+    const { bf, logs } = setup(store);
+    await expect(bf.run()).rejects.toThrow(/bars_1m insert failed: connection refused/);
+    expect(logs.some((l) => /Binance/.test(l))).toBe(false);
   });
 
   it('stops the run, without throwing, when Coinbase fails too', async () => {
@@ -274,20 +317,32 @@ describe.skipIf(!process.env.DATABASE_URL)('dbBackfillStore', () => {
     await admin?.end();
   });
 
-  it('inserts only absent minutes (idempotent), lists minutes, and marks Coinbase ranges in engine_state', async () => {
+  it('inserts only absent minutes (idempotent) and lists minutes', async () => {
     const store = dbBackfillStore(db);
     const live: BarRow = { t: 600, o: 1, h: 2, l: 0.5, c: 1.5, buyVol: 9, sellVol: 8 };
-    expect(await store.insert([live])).toEqual([600]);
-    const rows = [0, 60, 600].map((t) => coinbaseBar(candle(t)));
-    expect((await store.insert(rows)).sort((a, b) => a - b)).toEqual([0, 60]);
-    expect(await store.insert(rows)).toEqual([]);
+    expect(await store.insert([live], 'binance-fut', 0)).toEqual([600]);
+    const rows = [0, 60, 600].map((t) => binanceBar(kline(t)));
+    expect((await store.insert(rows, 'binance-fut', 0)).sort((a, b) => a - b)).toEqual([0, 60]);
+    expect(await store.insert(rows, 'binance-fut', 0)).toEqual([]);
     expect(await store.minutes(0, 600)).toEqual([0, 60, 600]);
     expect(await store.minutes(60, 120)).toEqual([60]);
-    expect((await recentBars1m(db, 60)).map((b) => [b.t, b.buyVol])).toEqual([[60, 0], [600, 9]]);
+    expect((await recentBars1m(db, 60)).map((b) => [b.t, b.buyVol])).toEqual([[60, 7.5], [600, 9]]);
+    const [src] = await sql`SELECT value FROM engine_state WHERE key = ${SOURCES_KEY}`;
+    expect(src).toBeUndefined(); // Binance minutes are not listed
+  });
 
-    await store.markCoinbase([{ from: 0, to: 60 }]);
-    await store.markCoinbase([{ from: 120, to: 180 }, { from: 600, to: 600 }]);
-    const [row] = await sql`SELECT value FROM engine_state WHERE key = ${SOURCES_KEY}`;
-    expect(row!.value).toEqual({ coinbase: [[0, 180], [600, 600]] });
+  it('marks Coinbase minutes in engine_state in the same transaction, merged, dropping ranges older than the cutoff', async () => {
+    const store = dbBackfillStore(db);
+    await store.insert([1200, 1260].map((t) => coinbaseBar(candle(t))), 'coinbase', 0);
+    await store.insert([1320, 1500].map((t) => coinbaseBar(candle(t))), 'coinbase', 0);
+    let [row] = await sql`SELECT value FROM engine_state WHERE key = ${SOURCES_KEY}`;
+    expect(row!.value).toEqual({ coinbase: [[1200, 1320], [1500, 1500]] });
+    await store.insert([3000].map((t) => coinbaseBar(candle(t))), 'coinbase', 1400);
+    [row] = await sql`SELECT value FROM engine_state WHERE key = ${SOURCES_KEY}`;
+    expect(row!.value).toEqual({ coinbase: [[1500, 1500], [3000, 3000]] });
+    // Nothing new inserted (all present): the ranges are left as they were.
+    await store.insert([coinbaseBar(candle(3000))], 'coinbase', 1400);
+    [row] = await sql`SELECT value FROM engine_state WHERE key = ${SOURCES_KEY}`;
+    expect(row!.value).toEqual({ coinbase: [[1500, 1500], [3000, 3000]] });
   });
 });
