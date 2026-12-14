@@ -83,6 +83,13 @@ export class FakeGateway {
   }
 
   private last: Bar | null = null;
+  private ptbs: Record<'5m' | '15m', number> | null = null;
+
+  /** The price to beat the last snapshot carried for a market (what the chart's label shows). */
+  priceToBeat(kind: '5m' | '15m'): number {
+    if (!this.ptbs) throw new Error('no snapshot sent yet: open the page first');
+    return this.ptbs[kind];
+  }
 
   snapshot(): ServerMessage {
     const now = nowSec();
@@ -90,6 +97,7 @@ export class FakeGateway {
     const bars1s = walk(900, 1, now - 1, bars1m.at(-16)!.c);
     this.last = bars1s.at(-1)!;
     const ptb = (kind: '5m' | '15m') => (bars1s.find((b) => b.t >= windowOf(kind).start) ?? this.last!).o;
+    this.ptbs = { '5m': ptb('5m'), '15m': ptb('15m') };
     return {
       t: 'snapshot',
       windows: [

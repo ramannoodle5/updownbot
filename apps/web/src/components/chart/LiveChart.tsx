@@ -53,7 +53,7 @@ export function priceToBeatTitle(est: boolean): string {
 
 /**
  * Live BTC chart (lightweight-charts v5): candles, a buy (violet, up) vs sell (muted, down) volume
- * pane, the price-to-beat line, window start/close lines, and ▲/▼ grade markers that gain ✅/❌.
+ * pane, the price-to-beat line, window start/close lines, and ▲/▼ grade markers coloured by result.
  */
 export function LiveChart({ kind, bars, interval, window, priceToBeat, priceToBeatEst, calls, results, className }: LiveChartProps) {
   const el = useRef<HTMLDivElement>(null);

@@ -32,7 +32,7 @@ test('dashboard renders tabs, chart canvas, and panel with fake gateway callout'
   await expect(page.getByRole('tab', { name: 'BTC 5m' })).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByRole('tab', { name: 'BTC 15m' })).toBeVisible();
   await expect(page.getByTestId('live-chart').locator('canvas').first()).toBeVisible();
-  await expect(markers(page)).toHaveAttribute('data-markers', 'A ✅');
+  await expect(markers(page)).toHaveAttribute('data-markers', 'A');
   await expect(markers(page)).toHaveAttribute('data-price-to-beat', / est$/);
   await expect(page.getByText(DISCLAIMER).first()).toBeVisible();
 
@@ -52,11 +52,17 @@ test('dashboard renders tabs, chart canvas, and panel with fake gateway callout'
   for (let i = 0; i < 3; i++) gw.send({ t: 'bar', kind: '1s', bar: gw.nextBar() });
 
   // A callout arrives live.
-  gw.send({ t: 'callout', call: callFor(w), public: true });
+  // The mocked call carries the same price to beat as the window the gateway snapshot sent.
+  gw.send({ t: 'callout', call: callFor(w, { priceToBeat: gw.priceToBeat('5m') }), public: true });
   const panel = page.getByTestId('callout-panel');
   await expect(panel).toBeVisible();
   await expect(panel.getByRole('heading', { name: 'CALL: UP' })).toBeVisible();
   await expect(panel.getByTestId('call-sentence')).toHaveText(/^Bitcoin finishes AT OR ABOVE \$[\d,]+\.\d\d at \d{1,2}:\d\d [AP]M$/);
+  // The call sentence's price equals the chart's price-to-beat label.
+  const chartPtb = Number((await markers(page).getAttribute('data-price-to-beat'))!.split(' ')[0]);
+  await expect(panel.getByTestId('call-sentence')).toContainText(
+    `$${chartPtb.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} at`,
+  );
   await expect(panel.getByTestId('locked-chip')).toHaveText('Locked in · holds to settle');
   await expect(panel.getByText('worth it up to 64¢')).toBeVisible();
   await expect(panel.getByText('win chance 72%')).toBeVisible();
@@ -69,7 +75,7 @@ test('dashboard renders tabs, chart canvas, and panel with fake gateway callout'
   await expect(page.getByRole('tab', { name: 'BTC 15m' })).not.toHaveAttribute('data-call', /.+/);
   await expect(panel.getByText('27 / 31 indicators')).toBeVisible();
   await expect(panel.getByRole('link', { name: /Open on Polymarket/ })).toHaveAttribute('href', `https://polymarket.com/event/${w.slug}`);
-  await expect(markers(page)).toHaveAttribute('data-markers', 'A ✅|A+');
+  await expect(markers(page)).toHaveAttribute('data-markers', 'A|A+');
 
   // The price moves past the limit.
   gw.send({ t: 'scan', kind: '5m', agree: 25, total: 31, direction: 'UP', grade: 'A', askUp: 0.7, askDown: 0.31 });
@@ -87,13 +93,13 @@ test('dashboard renders tabs, chart canvas, and panel with fake gateway callout'
 
   // It settles.
   gw.send({ t: 'result', callId: w.slug, outcome: 'WIN' });
-  await expect(markers(page)).toHaveAttribute('data-markers', 'A ✅|A+ ✅');
+  await expect(markers(page)).toHaveAttribute('data-markers', 'A|A+');
   await expect(page.getByRole('list', { name: 'Recent results' }).getByRole('listitem')).toHaveCount(2);
 
   // 15-second candles keep the markers.
   await page.getByRole('button', { name: '15s' }).click();
   await expect(page.getByRole('button', { name: '15s' })).toHaveAttribute('aria-pressed', 'true');
-  await expect(markers(page)).toHaveAttribute('data-markers', /A\+ ✅/);
+  await expect(markers(page)).toHaveAttribute('data-markers', /A\+/);
 
   // The other market keeps its own panel; the URL follows the tab.
   await page.getByRole('tab', { name: 'BTC 15m' }).click();
@@ -215,7 +221,7 @@ test('screenshots', async ({ browser }) => {
       gw.plan = 'pro';
       gw.results = history;
       gw.calls = state === 'settled'
-        ? [{ call: callFor(prev, { direction: 'DOWN', grade: 'A', p: 0.68, maxPrice: 0.6, priceToBeat: 101_180.42, publishedSec: prev.start + 40 }), public: true, events: [] }]
+        ? [{ call: callFor(prev, { direction: 'DOWN', grade: 'A', p: 0.68, maxPrice: 0.6, priceToBeat: gw.priceToBeat('5m'), publishedSec: prev.start + 40 }), public: true, events: [] }]
         : [];
       const ctx = await browser.newContext({ viewport, colorScheme: 'dark' });
       const page = await ctx.newPage();
@@ -225,7 +231,7 @@ test('screenshots', async ({ browser }) => {
         await expect(page.getByTestId('no-call-reason')).toContainText('Warming up');
       } else if (state === 'call') {
         gw.send({ t: 'scan', kind: '5m', agree: 27, total: 31, direction: 'DOWN', grade: 'A+', askUp: 0.46, askDown: 0.55, p: 0.74 });
-        gw.send({ t: 'callout', call: callFor(w, { direction: 'DOWN', priceToBeat: 101_180.42, publishedSec: Math.max(w.start + 5, Math.floor(Date.now() / 1000) - 60) }), public: true });
+        gw.send({ t: 'callout', call: callFor(w, { direction: 'DOWN', priceToBeat: gw.priceToBeat('5m'), publishedSec: Math.max(w.start + 5, Math.floor(Date.now() / 1000) - 60) }), public: true });
         await expect(page.getByTestId('callout-panel')).toBeVisible();
       } else {
         gw.send({ t: 'result', callId: prev.slug, outcome: 'WIN', summary: resultFor(prev, 'WIN', { direction: 'DOWN', grade: 'A' }) });

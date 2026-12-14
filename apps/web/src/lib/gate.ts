@@ -22,9 +22,9 @@ export const MARKETS: readonly MarketKind[] = ['5m', '15m'];
 
 /**
  * Win-rate band each grade must land in: the fixed spec bands (core GRADE_BANDS), the same for both
- * markets. The kind is kept so callers stay per-market; the bands do not depend on it.
+ * markets. No per-market variant.
  */
-export function gradeBands(_kind?: MarketKind): Record<ShownGrade, readonly [number, number]> {
+export function gradeBands(): Record<ShownGrade, readonly [number, number]> {
   return GRADE_BANDS;
 }
 
@@ -58,7 +58,7 @@ export interface GateGrade {
  * market's calls, against that market's bands.
  */
 export function gateStatus(rows: readonly GateRow[], kind?: MarketKind): Record<ShownGrade, GateGrade> {
-  const bands = gradeBands(kind);
+  const bands = gradeBands();
   if (kind) rows = rows.filter((r) => r.kind === kind);
   const out = {} as Record<ShownGrade, GateGrade>;
   for (const grade of SHOWN_GRADES) {
