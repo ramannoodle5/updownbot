@@ -50,8 +50,9 @@ Buy a domain (e.g. `dexup.app`). You will create two DNS records later:
 3. **API keys** (Project Settings → API): the Project URL → `NEXT_PUBLIC_SUPABASE_URL`, and the `anon`
    (public / "publishable") key → `NEXT_PUBLIC_SUPABASE_ANON_KEY`. You do **not** need the
    service-role key.
-4. **JWT secret** (Project Settings → JWT Keys): copy the **Legacy JWT secret** → `SUPABASE_JWT_SECRET`.
-   Read "Supabase JWT signing" below **before** you change anything on that page.
+4. **JWT keys** (Project Settings → JWT Keys): copy the **Legacy JWT secret** → `SUPABASE_JWT_SECRET`,
+   and set the engine's `SUPABASE_URL` to the Project URL (same value as `NEXT_PUBLIC_SUPABASE_URL`).
+   Read "Supabase JWT signing" below.
 5. **Auth URLs** (Authentication → URL Configuration):
    - Site URL: `https://dexup.app`
    - Redirect URLs: add `https://dexup.app/auth/callback**` (and `http://localhost:3000/auth/callback**`
@@ -68,21 +69,26 @@ Buy a domain (e.g. `dexup.app`). You will create two DNS records later:
    `ALTER TABLE <name> ENABLE ROW LEVEL SECURITY`. Otherwise anyone could read that table with the
    public anon key. The test suite (`apps/engine/test/migrate.test.ts`) fails until they do.
 
-#### Supabase JWT signing (required setting, known limitation)
+#### Supabase JWT signing
 
-The engine checks each signed-in user's token with **HS256 and `SUPABASE_JWT_SECRET`**. Newer
-Supabase projects can sign tokens with **asymmetric keys** (ECC P-256 or RSA) instead. If yours
-does, the engine rejects every signed-in user: Pro subscribers silently get the free, 15-minute-late
-feed, and admins can't see paper-mode calls.
+The engine's gateway checks each signed-in user's token in one of two ways, depending on how the
+token was signed:
 
-- In Project Settings → JWT Keys, the **current** signing key must be the **Legacy JWT secret** or a
-  **Shared Secret (HS256)** key. Its secret goes in `SUPABASE_JWT_SECRET`.
-- Do **not** rotate to an ECC/RSA key. If the project was created with one as current, create a
-  shared-secret (HS256) key, make it current, and copy its secret.
+- **HS256** (the Legacy JWT secret, or a "Shared Secret (HS256)" key): with `SUPABASE_JWT_SECRET`.
+- **ES256 / RS256** (Supabase's newer asymmetric ECC P-256 or RSA keys): with the project's public
+  keys at `<SUPABASE_URL>/auth/v1/.well-known/jwks.json`, fetched and cached by the engine. This
+  needs the engine's `SUPABASE_URL` set to the Project URL.
+
+Set both, and rotating between key types on the JWT Keys page keeps working.
+
+- If a token can't be verified (wrong secret, `SUPABASE_URL` unset while the project signs with an
+  ECC/RSA key), the gateway closes the socket with code **4401**. The dashboard then shows **"We could
+  not confirm your sign-in."** with a Sign out button, and no live data. Nobody gets a free or delayed
+  feed: there isn't one.
 - How to check: sign in as a Pro or admin user and open `/app`. If live callouts and scans show, it
-  works. If the dashboard says you're on the free/delayed feed, the key type is wrong.
-- Supporting asymmetric keys means changing the engine to verify against Supabase's JWKS URL. That
-  isn't built yet.
+  works. If you see "We could not confirm your sign-in", check `SUPABASE_JWT_SECRET` and
+  `SUPABASE_URL` on the engine, and the engine log (`SUPABASE_URL unset: only HS256 tokens are
+  verified` is printed at start when the URL is missing).
 
 ### 1.3 Create the database tables
 
@@ -431,8 +437,8 @@ Don't turn on live Stripe keys until every box is ticked.
 - [ ] **Every marketing stat links to `/results`**, with no cherry-picked screenshots.
 - [ ] Stripe **live mode** set up again (product, prices, webhook, portal; section 1.4) and the live
       keys and price ids are in Vercel. Make one real purchase with your own card, then refund it.
-- [ ] Supabase: your own SMTP for sign-in emails, the Redirect URLs set, the JWT key is HS256
-      (section 1.2), and backups are on.
+- [ ] Supabase: your own SMTP for sign-in emails, the Redirect URLs set, the engine has
+      `SUPABASE_JWT_SECRET` and `SUPABASE_URL` (section 1.2), and backups are on.
 - [ ] **A restore has been tested once** (section 6, "Test a restore once"): a real dump restored into
       a throwaway database, with the callout count checked against `/results`.
 - [ ] The uptime monitor on `/healthz` alerts you, and you've tried the kill switch once.

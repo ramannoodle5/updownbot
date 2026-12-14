@@ -133,6 +133,7 @@ async function main(): Promise<void> {
     bus,
     port: Number(process.env.GATEWAY_PORT ?? 8080),
     jwtSecret: process.env.SUPABASE_JWT_SECRET,
+    supabaseUrl: process.env.SUPABASE_URL,
     publicMode,
     adminIds,
     localViewer: process.env.LOCAL_VIEWER === 'admin' ? 'admin' : null,

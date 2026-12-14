@@ -1,9 +1,9 @@
 import type { Bar, PublishedCall } from '@dexup/core';
-import { SignJWT } from 'jose';
+import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type JWTVerifyGetKey } from 'jose';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
 import { Bus, type ActiveCall, type Plan, type ResultSummary, type ServerMessage } from '../src/bus.ts';
-import { AUTH_TIMEOUT_MS, CLOSE_SUBSCRIPTION_REQUIRED, Gateway, MAX_PAYLOAD_BYTES, RECHECK_MS } from '../src/gateway.ts';
+import { AUTH_TIMEOUT_MS, CLOSE_SUBSCRIPTION_REQUIRED, Gateway, MAX_PAYLOAD_BYTES, RECHECK_MS, supabaseJwksUrl } from '../src/gateway.ts';
 
 const SECRET = 'test-secret-at-least-32-bytes-long!!';
 const NOW = 1_800_000_000;
@@ -63,7 +63,13 @@ afterEach(async () => {
   gw = null;
 });
 
-function setup(opts: { authTimeoutMs?: number; publicMode?: boolean; localViewer?: 'admin' | null; duringResults?: () => void } = {}) {
+function setup(opts: {
+  authTimeoutMs?: number; publicMode?: boolean; localViewer?: 'admin' | null; duringResults?: () => void;
+  /** Default SECRET; null = unset. */
+  jwtSecret?: string | null;
+  jwks?: JWTVerifyGetKey;
+  supabaseUrl?: string;
+} = {}) {
   const bus = new Bus();
   const plans = new Map<string, Plan>([[PRO, 'pro'], [FREE, 'free'], [ADMIN, 'free']]);
   let now = NOW;
@@ -76,7 +82,9 @@ function setup(opts: { authTimeoutMs?: number; publicMode?: boolean; localViewer
     bus,
     port: 0,
     host: '127.0.0.1',
-    jwtSecret: SECRET,
+    jwtSecret: opts.jwtSecret === undefined ? SECRET : opts.jwtSecret ?? undefined,
+    jwks: opts.jwks,
+    supabaseUrl: opts.supabaseUrl,
     publicMode: opts.publicMode ?? true,
     adminIds: new Set([ADMIN]),
     localViewer: opts.localViewer,
@@ -319,7 +327,7 @@ describe('Gateway (paid only: no free tier, no delayed feed)', () => {
     };
 
     it('anonymous socket is treated as admin: paper callout and scan, plan pro', async () => {
-      const s = setup({ publicMode: false, localViewer: 'admin' });
+      const s = setup({ publicMode: false, localViewer: 'admin', jwtSecret: null });
       const anon = await s.connect(null);
       publishBoth(s);
       await s.settle(anon);
@@ -335,11 +343,21 @@ describe('Gateway (paid only: no free tier, no delayed feed)', () => {
       expect(anon.closed!.code).toBe(4402);
     });
 
+    it('is ignored while token verification is configured (SUPABASE_JWT_SECRET or SUPABASE_URL set), like the web LOCAL_USER', async () => {
+      for (const o of [{}, { jwtSecret: null, supabaseUrl: 'https://abc.supabase.co' }]) {
+        const s = setup({ publicMode: false, localViewer: 'admin', ...o });
+        const anon = await s.connect(null, 'close');
+        expect(anon.msgs).toEqual([{ t: 'plan', plan: 'none' }]);
+        expect(anon.closed!.code).toBe(4402);
+        await gw?.close();
+      }
+    });
+
     it('is ignored when NODE_ENV=production', async () => {
       const prev = process.env.NODE_ENV;
       process.env.NODE_ENV = 'production';
       try {
-        const s = setup({ publicMode: false, localViewer: 'admin' });
+        const s = setup({ publicMode: false, localViewer: 'admin', jwtSecret: null });
         const anon = await s.connect(null, 'close');
         expect(anon.msgs).toEqual([{ t: 'plan', plan: 'none' }]);
         expect(anon.closed!.code).toBe(4402);
@@ -379,6 +397,46 @@ describe('Gateway (paid only: no free tier, no delayed feed)', () => {
     pro.ws.send('x'.repeat(MAX_PAYLOAD_BYTES + 1));
     await until(() => pro.closed !== null);
     expect(pro.closed!.code).toBe(1009);
+  });
+
+  describe('Supabase signing keys: HS256 secret, else the project JWKS (ES256/RS256)', async () => {
+    const es = await generateKeyPair('ES256');
+    const other = await generateKeyPair('RS256');
+    const jwk = { ...(await exportJWK(es.publicKey)), kid: 'k1', alg: 'ES256' };
+    const jwks = createLocalJWKSet({ keys: [jwk] });
+    const signed = (alg: 'ES256' | 'RS256', key: CryptoKey, kid = 'k1', sub = PRO) =>
+      new SignJWT({ role: 'authenticated' }).setProtectedHeader({ alg, kid }).setSubject(sub).setIssuedAt().setExpirationTime('1h').sign(key);
+
+    it('the JWKS URL is <SUPABASE_URL>/auth/v1/.well-known/jwks.json', () => {
+      expect(supabaseJwksUrl('https://abc.supabase.co').href).toBe('https://abc.supabase.co/auth/v1/.well-known/jwks.json');
+      expect(supabaseJwksUrl('https://abc.supabase.co/').href).toBe('https://abc.supabase.co/auth/v1/.well-known/jwks.json');
+    });
+
+    it('an ES256 token signed by a project key is accepted; HS256 still works alongside', async () => {
+      const s = setup({ jwks });
+      const pro = await s.connect(await signed('ES256', es.privateKey));
+      expect(pro.of('plan')).toEqual([{ t: 'plan', plan: 'pro' }]);
+      const legacy = await s.connect(await token(PRO));
+      expect(legacy.of('plan')).toEqual([{ t: 'plan', plan: 'pro' }]);
+    });
+
+    it('JWKS only (no secret): asymmetric tokens work, HS256 tokens are refused', async () => {
+      const s = setup({ jwks, jwtSecret: null });
+      const pro = await s.connect(await signed('ES256', es.privateKey));
+      expect(pro.of('plan')).toEqual([{ t: 'plan', plan: 'pro' }]);
+      const hs = await s.connect(await token(PRO), 'close');
+      expect(hs.closed!.code).toBe(4401);
+    });
+
+    it('an unknown key, or an asymmetric token without a JWKS configured, is refused (4401)', async () => {
+      const s = setup({ jwks });
+      const forged = await s.connect(await signed('RS256', other.privateKey, 'k1'), 'close');
+      expect(forged.closed!.code).toBe(4401);
+      await gw?.close();
+      const noJwks = setup();
+      const es256 = await noJwks.connect(await signed('ES256', es.privateKey), 'close');
+      expect(es256.closed!.code).toBe(4401);
+    });
   });
 
   it('no auth within 5s → closed', async () => {

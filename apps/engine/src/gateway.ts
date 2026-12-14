@@ -1,6 +1,6 @@
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
-import { jwtVerify } from 'jose';
+import { createRemoteJWKSet, decodeProtectedHeader, jwtVerify, type JWTVerifyGetKey } from 'jose';
 import { type WebSocket, WebSocketServer } from 'ws';
 import type { ActiveCall, Bus, LiveMessage, Plan, ResultSummary, ServerMessage, WindowInfo } from './bus.ts';
 
@@ -35,12 +35,23 @@ export interface GatewayDeps {
   bus: Bus;
   port: number;
   host?: string;
-  /** Supabase JWT secret (HS256). Unset: every token is rejected (and anonymous sockets are refused). */
+  /** Supabase JWT secret (HS256 tokens: the legacy secret or a shared-secret key). */
   jwtSecret: string | undefined;
+  /**
+   * Supabase project URL (SUPABASE_URL): ES256/RS256 tokens are verified against its JWKS
+   * (`/auth/v1/.well-known/jwks.json`, fetched and cached by jose). Neither this nor jwtSecret:
+   * every token is refused.
+   */
+  supabaseUrl?: string;
+  /** Overrides the key set built from supabaseUrl (tests). */
+  jwks?: JWTVerifyGetKey;
   /** PUBLIC_MODE: false (paper mode) keeps scans and callouts admin-only. */
   publicMode: boolean;
   adminIds: ReadonlySet<string>;
-  /** Dev only: treat anonymous sockets as admins (LOCAL_VIEWER=admin). Ignored when NODE_ENV=production. */
+  /**
+   * Dev only: treat anonymous sockets as admins (LOCAL_VIEWER=admin). Ignored when NODE_ENV=production
+   * or when token verification is configured (jwtSecret or supabaseUrl), as the web's LOCAL_USER is.
+   */
   localViewer?: 'admin' | null;
   planFor(userId: string): Promise<Plan>;
   snapshotState(): { windows: WindowInfo[]; calls: ActiveCall[]; bars1s: SnapshotBars; bars1m: SnapshotBars; healthy: boolean };
@@ -71,6 +82,13 @@ export { toResultSummary } from './bus.ts';
 
 const errMsg = (err: unknown): string => (err as Error)?.message ?? String(err);
 
+/** The project's signing keys: `<SUPABASE_URL>/auth/v1/.well-known/jwks.json`. */
+export function supabaseJwksUrl(supabaseUrl: string): URL {
+  return new URL('auth/v1/.well-known/jwks.json', supabaseUrl.endsWith('/') ? supabaseUrl : `${supabaseUrl}/`);
+}
+
+const ASYMMETRIC = ['ES256', 'RS256'];
+
 /**
  * WebSocket gateway on `/live`. DexUp is paid only:
  * - admin (ADMIN_USER_IDS): everything, including paper-mode (public=false) callouts; no subscription needed;
@@ -85,6 +103,7 @@ export class Gateway {
   private readonly calls = new Map<string, CallInfo>();
   private timers: NodeJS.Timeout[] = [];
   private readonly verifyKey: Uint8Array | null;
+  private readonly jwks: JWTVerifyGetKey | null;
   private readonly nowSec: () => number;
   private readonly log: (msg: string) => void;
   private readonly onBus = (msg: LiveMessage): void => this.route(msg);
@@ -93,13 +112,21 @@ export class Gateway {
   constructor(private readonly deps: GatewayDeps) {
     this.nowSec = deps.nowSec ?? (() => Math.floor(Date.now() / 1000));
     this.log = deps.log ?? ((m) => console.log(`[gateway] ${m}`));
-    this.localViewer = deps.localViewer === 'admin' && process.env.NODE_ENV !== 'production';
+    this.verifyKey = deps.jwtSecret ? new TextEncoder().encode(deps.jwtSecret) : null;
+    this.jwks = deps.jwks ?? (deps.supabaseUrl ? createRemoteJWKSet(supabaseJwksUrl(deps.supabaseUrl)) : null);
+    const authConfigured = !!deps.jwtSecret || !!deps.supabaseUrl || !!deps.jwks;
+    const production = process.env.NODE_ENV === 'production';
+    this.localViewer = deps.localViewer === 'admin' && !production && !authConfigured;
     if (deps.localViewer === 'admin') {
       if (this.localViewer) this.log('LOCAL_VIEWER=admin: anonymous sockets are treated as admin (dev only)');
-      else this.log('WARNING: LOCAL_VIEWER is set but NODE_ENV=production: IGNORED. Anonymous sockets stay anonymous.');
+      else if (production) this.log('WARNING: LOCAL_VIEWER is set but NODE_ENV=production: IGNORED. Anonymous sockets stay anonymous.');
+      else this.log('WARNING: LOCAL_VIEWER is set but SUPABASE_JWT_SECRET/SUPABASE_URL is too: IGNORED. Anonymous sockets stay anonymous.');
     }
-    this.verifyKey = deps.jwtSecret ? new TextEncoder().encode(deps.jwtSecret) : null;
-    if (!this.verifyKey) this.log('SUPABASE_JWT_SECRET unset: every token is refused (only LOCAL_VIEWER sockets can connect)');
+    if (!this.verifyKey && !this.jwks) {
+      this.log('SUPABASE_JWT_SECRET and SUPABASE_URL unset: every token is refused (only LOCAL_VIEWER sockets can connect)');
+    } else if (!this.jwks) {
+      this.log('SUPABASE_URL unset: only HS256 tokens are verified (asymmetric ES256/RS256 tokens are refused)');
+    }
   }
 
   /** Starts listening (idempotent); resolves with the bound port. */
@@ -203,12 +230,26 @@ export class Gateway {
     await this.sendSnapshot(s);
   }
 
+  /**
+   * The token's user id, or null. HS256 tokens are checked with SUPABASE_JWT_SECRET; ES256/RS256
+   * tokens (Supabase's asymmetric signing keys) with the project JWKS.
+   */
   private async verify(token: string): Promise<string | null> {
-    if (!this.verifyKey) return null;
     try {
-      const { payload } = await jwtVerify(token, this.verifyKey, { algorithms: ['HS256'] });
+      const { alg } = decodeProtectedHeader(token);
+      let payload;
+      if (alg === 'HS256' && this.verifyKey) {
+        ({ payload } = await jwtVerify(token, this.verifyKey, { algorithms: ['HS256'] }));
+      } else if (alg && ASYMMETRIC.includes(alg) && this.jwks) {
+        ({ payload } = await jwtVerify(token, this.jwks, { algorithms: ASYMMETRIC }));
+      } else {
+        return null;
+      }
       return typeof payload.sub === 'string' && payload.sub ? payload.sub : null;
-    } catch {
+    } catch (err) {
+      // Expired and forged tokens are routine; a JWKS fetch failure is worth knowing about.
+      const code = (err as { code?: string })?.code;
+      if (code === 'ERR_JWKS_TIMEOUT' || code === 'ERR_JOSE_GENERIC') this.log(`token verification failed: ${errMsg(err)}`);
       return null;
     }
   }
