@@ -927,14 +927,15 @@ describe('5m and 15m are separate markets: neither call blocks or alters the oth
     const c15 = base.callouts().find((c) => c.window.kind === '15m');
     base.runner.stop();
     const strict = { 'A+': { minP: 0.99, minAgree: 1 }, A: { minP: 0.99, minAgree: 1 }, B: { minP: 0.99, minAgree: 1 } };
+    const tuned = { grades: { ...config.gradesByKind }, edge: { ...config.minEdgeByKind } };
     try {
-      config.gradesByKind = { '15m': strict };
-      config.minEdgeByKind = { '15m': 0.5 };
+      config.gradesByKind = { ...tuned.grades, '15m': strict };
+      config.minEdgeByKind = { ...tuned.edge, '15m': 0.5 };
       const r = await run(undefined, ['5m']);
       expect(r.callouts().map(strip)).toEqual([strip(c5)]);
       r.runner.stop();
-      config.gradesByKind = { '5m': strict };
-      config.minEdgeByKind = { '5m': 0.5 };
+      config.gradesByKind = { ...tuned.grades, '5m': strict };
+      config.minEdgeByKind = { ...tuned.edge, '5m': 0.5 };
       const s = await run(undefined, ['15m']);
       expect(s.callouts().map(strip)).toEqual([strip(c15)]);
       // The refused 5m reads are logged as HIDDEN signals of the 5m market only.
@@ -942,8 +943,8 @@ describe('5m and 15m are separate markets: neither call blocks or alters the oth
       expect(hidden.some((h) => h.kind === '5m' && h.reason === 'grade')).toBe(true);
       s.runner.stop();
     } finally {
-      config.gradesByKind = {};
-      config.minEdgeByKind = {};
+      config.gradesByKind = tuned.grades;
+      config.minEdgeByKind = tuned.edge;
     }
   });
 });

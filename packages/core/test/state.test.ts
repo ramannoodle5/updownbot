@@ -125,7 +125,8 @@ describe('stepWindow', () => {
   it('full PublishedCall is built from eval, worthIt and input', () => {
     const e = ev({ reasons: ['a', 'b'], votes: { rsi: 1, macd: -1 }, agree: 0.81 });
     const r = run(initWindow(w5), tick(w5.start + 8, { eval: e, askUp: 0.5, priceToBeat: 123.4 }));
-    const wi = worthIt(0.72, 0.5);
+    // maxPrice uses the window's own market minEdge (config.minEdgeByKind).
+    const wi = worthIt(0.72, 0.5, undefined, w5.kind);
     expect(callOf(r)).toEqual({
       id: w5.slug, window: w5, publishedSec: w5.start + 8, direction: 'UP', grade: 'A',
       p: 0.72, agree: 0.81, reasons: ['a', 'b'], askAtPublish: 0.5,

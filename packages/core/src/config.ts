@@ -30,8 +30,29 @@ const config = {
    * A market without an entry uses `grades` / `minEdge`. Read them through gradeRules(kind) and
    * minEdgeFor(kind), never directly.
    */
-  gradesByKind: {} as Partial<Record<'5m' | '15m', Record<'A+' | 'A' | 'B', GradeRule>>>,
-  minEdgeByKind: {} as Partial<Record<'5m' | '15m', number>>,
+  //
+  // Tuned out of sample 2026-12-14 (apps/backtest/reports/tune-2026-12-14.md):
+  //   npm run -w @dexup/backtest tune -- --calib-from 2026-12-03 --valid-from 2026-12-07 --test-from 2026-12-10 --to 2026-12-13
+  // Tuning model trained 2026-11-13..12-02, calibrated 12-03..12-06; cutoffs chosen on 12-07..12-09
+  // (best smoothed pessimistic edge-sim ROI, >= 30 calls/week, B-or-better win >= 60%, every grade's
+  // win rate inside its band); 12-10..12-13 only reported. Test days, shared -> tuned:
+  //   5m  1138 -> 1075 calls, win 66.6% -> 70.2%, ROI pess 13.7% -> 17.8%
+  //   15m  384 ->  382 calls, win 61.2% -> 69.4%, ROI pess  9.9% -> 15.4%
+  // minAgree k/31 is written as floor(k/31*1000)/1000 (0.709 = 22, 0.612 = 19, 0.387 = 12 of 31).
+  // Retune with the same command on recent days (docs/OPERATIONS.md section 5.1).
+  gradesByKind: {
+    '5m': {
+      'A+': { minP: 0.7, minAgree: 0.709 },
+      A: { minP: 0.62, minAgree: 0.709 },
+      B: { minP: 0.59, minAgree: 0.709 },
+    },
+    '15m': {
+      'A+': { minP: 0.72, minAgree: 0.709 },
+      A: { minP: 0.68, minAgree: 0.612 },
+      B: { minP: 0.67, minAgree: 0.387 },
+    },
+  } as Partial<Record<'5m' | '15m', Record<'A+' | 'A' | 'B', GradeRule>>>,
+  minEdgeByKind: { '5m': 0.03, '15m': 0.04 } as Partial<Record<'5m' | '15m', number>>,
   /** Below this win probability a call is graded D (logged, never shown). */
   dCutoffP: 0.52,
   /** Minimum |vote| for an indicator to count as agreeing. */
