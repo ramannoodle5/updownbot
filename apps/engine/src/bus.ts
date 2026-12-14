@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import type { Bar, Direction, Grade, MarketKind, MarketWindow, PublishedCall } from '@dexup/core';
+import type { CalloutRow } from './db/repo.ts';
 
 /**
  * Live messages for the website (the gateway relays them). `scan` deliberately carries no
@@ -16,7 +17,8 @@ export type LiveMessage =
   /** `public` is false in paper mode (PUBLIC_MODE != 'true'): admins only. */
   | { t: 'callout'; call: PublishedCall; public: boolean }
   | { t: 'event'; callId: string; type: 'WARNING' | 'LOCK_IN'; value: number }
-  | { t: 'result'; callId: string; outcome: 'WIN' | 'LOSS' | 'VOID' }
+  /** `summary` (from the resolver) lets a browser list a result whose call it never saw. */
+  | { t: 'result'; callId: string; outcome: 'WIN' | 'LOSS' | 'VOID'; summary?: ResultSummary }
   | { t: 'health'; healthy: boolean };
 
 export interface WindowInfo {
@@ -25,9 +27,19 @@ export interface WindowInfo {
   priceToBeatEst: boolean;
 }
 
+/** A warning or lock-in nudge already sent for a call (`ts` in unix seconds). */
+export interface SentEvent {
+  type: 'WARNING' | 'LOCK_IN';
+  value: number;
+  ts: number;
+}
+
+/** A call in a snapshot: the current window's, or a recently ended one still waiting for its result. */
 export interface ActiveCall {
   call: PublishedCall;
   public: boolean;
+  /** Events already sent, so a browser that (re)connects still shows the banners. */
+  events: SentEvent[];
 }
 
 /** A settled callout as shown in recent results. */
@@ -51,6 +63,27 @@ export interface ResultSummary {
 
 export type Plan = 'free' | 'pro';
 
+/** A settled callout row as a ResultSummary (outcome must be set). */
+export function toResultSummary(r: CalloutRow): ResultSummary {
+  return {
+    id: r.id,
+    kind: r.kind as ResultSummary['kind'],
+    slug: r.slug,
+    windowStart: r.windowStart,
+    windowEnd: r.windowEnd,
+    publishedSec: Math.floor(r.publishedAt.getTime() / 1000),
+    direction: r.direction as ResultSummary['direction'],
+    grade: r.grade as ResultSummary['grade'],
+    p: r.p,
+    askAtPublish: r.askAtPublish,
+    entryFill: r.entryFill,
+    priceToBeat: r.priceToBeat,
+    outcome: r.outcome!,
+    pnlUsd: r.pnlUsd,
+    public: r.public,
+  };
+}
+
 /** Everything the gateway sends to a browser. */
 export type ServerMessage =
   | LiveMessage
@@ -63,6 +96,8 @@ export type ServerMessage =
       bars1m: Bar[];
       /** Most recent first. */
       results: ResultSummary[];
+      /** Every primary feed is fresh (false: callouts are paused). */
+      healthy: boolean;
     }
   | { t: 'plan'; plan: Plan };
 

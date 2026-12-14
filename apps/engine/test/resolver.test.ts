@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { Bus, type LiveMessage } from '../src/bus.ts';
 import type { CalloutRow } from '../src/db/repo.ts';
 import type { MarketResult } from '../src/polymarket/gamma.ts';
+import { toResultSummary } from '../src/bus.ts';
 import { UNRESOLVED_WARN_SEC, holdPnl, startResolver } from '../src/resolver.ts';
 import { calloutRow } from './fixtures/calloutRow.ts';
 
@@ -53,9 +54,10 @@ describe('resolver', () => {
       [up.id, 'WIN', holdPnl(0.52, true)],
       [down.id, 'LOSS', null], // no 10 s entry fill → outcome recorded, pnl left NULL (no ask fallback)
     ]);
+    // Each result carries its summary, so a browser that never saw the call can still list it.
     expect(s.msgs).toEqual([
-      { t: 'result', callId: up.id, outcome: 'WIN' },
-      { t: 'result', callId: 'd', outcome: 'LOSS' },
+      { t: 'result', callId: up.id, outcome: 'WIN', summary: toResultSummary({ ...up, outcome: 'WIN', pnlUsd: holdPnl(0.52, true) }) },
+      { t: 'result', callId: 'd', outcome: 'LOSS', summary: toResultSummary({ ...down, outcome: 'LOSS', pnlUsd: null }) },
     ]);
     expect(s.settled).toEqual([[up.id, 'UP'], ['d', 'UP']]);
   });
@@ -65,7 +67,7 @@ describe('resolver', () => {
     const s = setup([row], { [row.slug]: 'VOID' }, row.windowEnd + 200);
     await s.resolver.runOnce();
     expect(s.resolved).toEqual([[row.id, 'VOID', 0]]); // not LOSS: no pnl, out of the win rate
-    expect(s.msgs).toEqual([{ t: 'result', callId: row.id, outcome: 'VOID' }]);
+    expect(s.msgs).toEqual([{ t: 'result', callId: row.id, outcome: 'VOID', summary: toResultSummary({ ...row, outcome: 'VOID', pnlUsd: 0 }) }]);
     expect(s.settled).toEqual([[row.id, 'VOID']]);
 
     const noFill = calloutRow({ id: 'nf', slug: 'nf', entryFill: null });

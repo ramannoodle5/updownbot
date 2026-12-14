@@ -115,6 +115,14 @@ export function buildMarkers(
     .sort((a, b) => a.time - b.time || a.id.localeCompare(b.id));
 }
 
+/** Markers within the loaded candles, [first bar, last bar + interval): others would snap to an edge. */
+export function markersInRange(markers: readonly CallMarker[], bars: readonly Bar[], intervalSec: number): CallMarker[] {
+  const first = bars[0];
+  const last = bars.at(-1);
+  if (!first || !last) return [];
+  return markers.filter((m) => m.time >= first.t && m.time < last.t + intervalSec);
+}
+
 /**
  * Logical (bar index) position of a time on a chart of evenly spaced bars. Exact for a bar's own
  * time, interpolated between bars, extrapolated past either end (the window end is in the future).

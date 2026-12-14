@@ -1,5 +1,5 @@
 import { config, takerFee } from '@dexup/core';
-import type { Bus } from './bus.ts';
+import { toResultSummary, type Bus } from './bus.ts';
 import type { CalloutRow } from './db/repo.ts';
 import type { MarketResult } from './polymarket/gamma.ts';
 
@@ -64,7 +64,7 @@ export function startResolver(deps: ResolverDeps): Resolver {
     if (!(await deps.resolveCallout(row.id, outcome, pnl))) return; // already resolved elsewhere
     warned.delete(row.id);
     log(`${row.id} ${row.direction} → ${result}: ${outcome} ${pnl === null ? 'pnl n/a (no entry fill)' : `${pnl.toFixed(2)} USD`}`);
-    deps.bus.publish({ t: 'result', callId: row.id, outcome });
+    deps.bus.publish({ t: 'result', callId: row.id, outcome, summary: toResultSummary({ ...row, outcome, pnlUsd: pnl }) });
     try {
       deps.onSettled?.(row, result);
     } catch (err) {

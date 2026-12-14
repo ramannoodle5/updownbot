@@ -1,7 +1,7 @@
 import { resample, type Bar, type MarketWindow, type PublishedCall } from '@dexup/core';
 import { describe, expect, it } from 'vitest';
 import type { ResultSummary, ServerMessage } from '../../engine/src/bus.ts';
-import { buildMarkers, CHART_COLORS, chartPalette, logicalForTime, markerText, toCandles, toVolume, withAlpha } from '../src/lib/chartData';
+import { buildMarkers, CHART_COLORS, markersInRange, chartPalette, logicalForTime, markerText, toCandles, toVolume, withAlpha } from '../src/lib/chartData';
 import { DEFAULT_LIVE_URL, liveUrl } from '../src/lib/liveUrl';
 import { backoffMs, initialLive, reduceLive, selectLive, type LiveState } from '../src/lib/live';
 
@@ -44,6 +44,7 @@ function snapshot(over: Partial<Extract<ServerMessage, { t: 'snapshot' }>> = {})
     bars1s,
     bars1m: resample(bars1s, 60),
     results: [],
+    healthy: true,
     ...over,
   };
 }
@@ -56,7 +57,7 @@ describe('reduceLive', () => {
     const old = apply(initialLive, snapshot({ bars1s: seconds(T0 - 900, 30, 50), bars1m: [bar(T0 - 900, 50)] }),
       { t: 'callout', call: call(win('5m', T0 - 300)), public: true },
       { t: 'scan', kind: '5m', agree: 20, total: 31, direction: 'UP', grade: 'B', askUp: 0.5, askDown: 0.5 });
-    const snap = snapshot({ calls: [{ call: call(w), public: true }], results: [summary(win('5m', T0 - 600), 'WIN')] });
+    const snap = snapshot({ calls: [{ call: call(w), public: true, events: [] }], results: [summary(win('5m', T0 - 600), 'WIN')], healthy: false });
     const s = reduceLive(old, snap);
     expect(s.ready).toBe(true);
     expect(s.bars1s).toEqual(snap.bars1s);
@@ -66,6 +67,8 @@ describe('reduceLive', () => {
     expect(s.results).toEqual(snap.results);
     expect(s.windows['5m']?.window).toEqual(w);
     expect(s.scan).toEqual({});
+    expect(s.healthy).toBe(false);
+    expect(initialLive.healthy).toBeNull(); // unknown until the first snapshot
     const v = selectLive(s, '5m');
     expect(v.priceToBeat).toBe(100_000);
     expect(v.priceToBeatEst).toBe(true);
@@ -74,9 +77,9 @@ describe('reduceLive', () => {
 
   it('snapshot merges known outcomes into its calls and keeps events for calls it still has', () => {
     const w = win('5m', T0);
-    const s0 = apply(initialLive, snapshot({ calls: [{ call: call(w), public: true }] }),
+    const s0 = apply(initialLive, snapshot({ calls: [{ call: call(w), public: true, events: [] }] }),
       { t: 'event', callId: w.slug, type: 'WARNING', value: 0.41 });
-    const s = reduceLive(s0, snapshot({ calls: [{ call: call(w), public: true }], results: [summary(w, 'LOSS')] }));
+    const s = reduceLive(s0, snapshot({ calls: [{ call: call(w), public: true, events: [] }], results: [summary(w, 'LOSS')] }));
     expect(s.calls[0]?.outcome).toBe('LOSS');
     expect(s.events).toEqual([{ callId: w.slug, type: 'WARNING', value: 0.41 }]);
   });
@@ -154,9 +157,47 @@ describe('reduceLive', () => {
     expect(reduceLive(s, { t: 'result', callId: w5.slug, outcome: 'WIN' }).results).toHaveLength(1);
   });
 
-  it('result for an unknown call is ignored', () => {
+  it('snapshot events bring back the banners after a reload or reconnect', () => {
+    const w = win('5m', T0);
+    const s = reduceLive(initialLive, snapshot({
+      calls: [{ call: call(w), public: true, events: [{ type: 'WARNING', value: 0.41, ts: T0 + 60 }, { type: 'LOCK_IN', value: 0.92, ts: T0 + 90 }] }],
+    }));
+    expect(selectLive(s, '5m').events).toEqual([
+      { callId: w.slug, type: 'WARNING', value: 0.41 },
+      { callId: w.slug, type: 'LOCK_IN', value: 0.92 },
+    ]);
+    // A live repeat of the same event is not doubled.
+    expect(reduceLive(s, { t: 'event', callId: w.slug, type: 'WARNING', value: 0.4 }).events).toHaveLength(2);
+  });
+
+  it('ended unresolved calls from the snapshot get their result', () => {
+    const ended = win('5m', T0 - 300);
+    const s = apply(initialLive, snapshot({ calls: [{ call: call(ended), public: true, events: [] }] }),
+      { t: 'result', callId: ended.slug, outcome: 'LOSS' });
+    expect(s.calls[0]?.outcome).toBe('LOSS');
+    expect(s.results.map((r) => r.id)).toEqual([ended.slug]);
+  });
+
+  it('result for an unknown call is added from its summary; without one it is ignored', () => {
     const s = reduceLive(initialLive, snapshot());
     expect(reduceLive(s, { t: 'result', callId: 'nope', outcome: 'WIN' })).toBe(s);
+    const w = win('15m', T0 - 1800);
+    const r = summary(w, 'WIN');
+    const s2 = reduceLive(s, { t: 'result', callId: w.slug, outcome: 'WIN', summary: r });
+    expect(s2.results).toEqual([r]);
+    expect(reduceLive(s2, { t: 'result', callId: w.slug, outcome: 'WIN', summary: r }).results).toHaveLength(1);
+  });
+
+  it('a window message older than the current window is ignored', () => {
+    const s = reduceLive(initialLive, snapshot());
+    expect(reduceLive(s, { t: 'window', window: win('5m', T0 - 300), priceToBeat: 1, priceToBeatEst: false })).toBe(s);
+    const same = reduceLive(s, { t: 'window', window: win('5m', T0), priceToBeat: 100_001, priceToBeatEst: false });
+    expect(selectLive(same, '5m').priceToBeat).toBe(100_001); // same window: a price-to-beat update
+  });
+
+  it('scan records when it arrived', () => {
+    const s = reduceLive(initialLive, { t: 'scan', kind: '5m', agree: 1, total: 31, direction: 'UP', grade: 'C', askUp: 0.5, askDown: 0.5, receivedMs: 1234 });
+    expect(selectLive(s, '5m').scan?.receivedMs).toBe(1234);
   });
 
   it('events are kept once per call and type', () => {
@@ -231,6 +272,14 @@ describe('chart data', () => {
     const b = win('5m', T0 - 300);
     const m = buildMarkers([{ call: call(a), public: true, outcome: null }], [summary(b, 'WIN')], 60, '5m');
     expect(m.map((x) => x.time)).toEqual([...m.map((x) => x.time)].sort((x, y) => x - y));
+  });
+
+  it('markers outside the loaded candles are dropped, not snapped to the first one', () => {
+    const bars = [bar(T0), bar(T0 + 60), bar(T0 + 120)];
+    const mk = (time: number) => ({ id: String(time), time, position: 'belowBar' as const, shape: 'arrowUp' as const, color: '', text: '' });
+    const kept = markersInRange([mk(T0 - 60), mk(T0), mk(T0 + 120), mk(T0 + 179), mk(T0 + 180)], bars, 60);
+    expect(kept.map((m) => m.time)).toEqual([T0, T0 + 120, T0 + 179]);
+    expect(markersInRange([mk(T0)], [], 60)).toEqual([]);
   });
 
   it('logicalForTime finds bars and extrapolates past either end', () => {

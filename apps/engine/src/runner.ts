@@ -6,7 +6,7 @@ import {
 } from '@dexup/core';
 import { loadModel } from '@dexup/core/node';
 import type { BarRow, CalloutRow, EngineHeartbeat, insertHidden } from './db/repo.ts';
-import type { ActiveCall, Bus, WindowInfo } from './bus.ts';
+import type { ActiveCall, Bus, LiveMessage, SentEvent, WindowInfo } from './bus.ts';
 import type { Health } from './feeds/health.ts';
 import type { FeedHubEvents } from './feeds/hub.ts';
 import type { ClobBooks } from './polymarket/clob.ts';
@@ -35,7 +35,8 @@ export interface RunnerRepo {
   recentBars1s(sinceSec: number): Promise<BarRow[]>;
   /** The call already on record for a window (id = slug), e.g. published before a restart. */
   calloutById(id: string): Promise<CalloutRow | null>;
-  calloutEventTypes(calloutId: string): Promise<('WARNING' | 'LOCK_IN')[]>;
+  /** Warnings and lock-in nudges already recorded for a call. */
+  calloutEvents(calloutId: string): Promise<{ type: 'WARNING' | 'LOCK_IN'; value: number; at: Date }[]>;
   /** engine_state `feed_health`: last message epoch ms per venue. */
   setFeedHealth(lastSeen: Record<Venue, number | null>): Promise<void>;
   /** engine_state `engine_heartbeat`. */
@@ -95,6 +96,8 @@ interface Slot {
   callPublic: boolean;
   /** Resumed from the DB after a restart: the stored entry fill. */
   resumed: { entryFill: number | null } | null;
+  /** Events sent for the window's call (restored on resume), for snapshots. */
+  events: SentEvent[];
 }
 
 const errMsg = (err: unknown): string => (err as Error)?.message ?? String(err);
@@ -132,6 +135,13 @@ export class Runner {
   private readonly log: (msg: string) => void;
   private readonly hooks: RunnerHooks;
 
+  /** Calls of recently ended windows still waiting for their result, per kind (for snapshots). */
+  private readonly ended: Record<MarketKind, ActiveCall[]> = { '5m': [], '15m': [] };
+  private readonly onBus = (m: LiveMessage): void => {
+    if (m.t !== 'result') return;
+    for (const kind of KINDS) this.ended[kind] = this.ended[kind].filter((c) => c.call.id !== m.callId);
+  };
+
   private readonly onTrade = (t: Trade): void => this.agg.add(t);
   private readonly onBook = (b: BookSnapshot): void => void (this.book = b);
   private readonly onDeriv = (d: DerivSnapshot): void => void (this.deriv = d);
@@ -146,6 +156,7 @@ export class Runner {
     deps.hub.on('trade', this.onTrade);
     deps.hub.on('book', this.onBook);
     deps.hub.on('deriv', this.onDeriv);
+    deps.bus.on('message', this.onBus);
   }
 
   /** Loads the last MAX_BARS seconds of stored 1s bars so a restart doesn't blind the model. */
@@ -188,21 +199,31 @@ export class Runner {
   }
 
   /**
-   * In-memory state for a gateway snapshot: current windows, active calls, the last 900 1s bars
-   * and the last 300 1m bars (the newest 1m bar may still be forming).
+   * In-memory state for a gateway snapshot: current windows, the current calls and the unresolved
+   * calls of the last two ended windows per kind (each with the events already sent), the last
+   * 900 1s bars, the last 300 1m bars (the newest may still be forming) and feed health.
    */
-  snapshotState(): { windows: WindowInfo[]; calls: ActiveCall[]; bars1s: Bar[]; bars1m: Bar[] } {
+  snapshotState(): { windows: WindowInfo[]; calls: ActiveCall[]; bars1s: Bar[]; bars1m: Bar[]; healthy: boolean } {
     const windows: WindowInfo[] = [];
     const calls: ActiveCall[] = [];
     for (const kind of KINDS) {
       const s = this.slots[kind];
       if (!s) continue;
       windows.push({ window: s.state.window, priceToBeat: s.state.priceToBeat ?? s.ptb, priceToBeatEst: s.ptbEst });
-      if (s.state.call && s.published) calls.push({ call: s.state.call, public: s.callPublic });
+      if (s.state.call && s.published) calls.push({ call: s.state.call, public: s.callPublic, events: [...s.events] });
+      calls.push(...this.recentEnded(kind, s.state.window));
     }
     const last = this.bars.at(-1);
     const bars1m = last ? resample(this.since(Math.floor(last.t / 60) * 60 - 299 * 60), 60).slice(-300) : [];
-    return { windows, calls, bars1s: this.bars.slice(-900), bars1m };
+    const healthy = this.lastHealthy ?? this.deps.health.healthy(this.nowMs());
+    return { windows, calls, bars1s: this.bars.slice(-900), bars1m, healthy };
+  }
+
+  /** Ended calls from the two windows before `current`; older ones are forgotten. */
+  private recentEnded(kind: MarketKind, current: MarketWindow): ActiveCall[] {
+    const len = current.end - current.start;
+    this.ended[kind] = this.ended[kind].filter((c) => c.call.window.end >= current.start - len);
+    return this.ended[kind].map((c) => ({ ...c, events: [...c.events] }));
   }
 
   /** Resolves once every background write and market lookup started so far has settled. */
@@ -215,6 +236,7 @@ export class Runner {
     this.deps.hub.off('trade', this.onTrade);
     this.deps.hub.off('book', this.onBook);
     this.deps.hub.off('deriv', this.onDeriv);
+    this.deps.bus.off('message', this.onBus);
     for (const s of Object.values(this.slots)) s?.abort.abort();
   }
 
@@ -303,10 +325,16 @@ export class Runner {
   }
 
   private async rollover(kind: MarketKind, w: MarketWindow): Promise<Slot> {
-    this.slots[kind]?.abort.abort();
+    const prev = this.slots[kind];
+    prev?.abort.abort();
+    // The ended window's call waits for its result; snapshots keep it until then (or two windows).
+    if (prev?.state.call && prev.published) {
+      this.ended[kind].push({ call: prev.state.call, public: prev.callPublic, events: prev.events });
+      this.recentEnded(kind, w);
+    }
     const slot: Slot = {
       state: initWindow(w), market: null, abort: new AbortController(), ptb: null, ptbEst: false,
-      published: false, callPublic: false, resumed: null,
+      published: false, callPublic: false, resumed: null, events: [],
     };
     this.slots[kind] = slot;
     await this.resume(slot);
@@ -344,11 +372,12 @@ export class Runner {
       return;
     }
     if (!row) return;
-    let sent: ('WARNING' | 'LOCK_IN')[] = [];
+    let sent: SentEvent[] = [];
     try {
-      sent = await this.deps.repo.calloutEventTypes(row.id);
+      sent = (await this.deps.repo.calloutEvents(row.id))
+        .map((e) => ({ type: e.type, value: e.value, ts: Math.floor(e.at.getTime() / 1000) }));
     } catch (err) {
-      this.log(`db calloutEventTypes ${row.id} failed (may repeat an alert): ${errMsg(err)}`);
+      this.log(`db calloutEvents ${row.id} failed (may repeat an alert): ${errMsg(err)}`);
     }
     const call: PublishedCall = {
       id: row.id, window: w, publishedSec: Math.floor(row.publishedAt.getTime() / 1000),
@@ -358,8 +387,9 @@ export class Runner {
     };
     slot.state = {
       ...slot.state, phase: 'CALLED', call, priceToBeat: row.priceToBeat,
-      warned: sent.includes('WARNING'), lockedIn: sent.includes('LOCK_IN'),
+      warned: sent.some((e) => e.type === 'WARNING'), lockedIn: sent.some((e) => e.type === 'LOCK_IN'),
     };
+    slot.events = sent;
     slot.published = true;
     slot.callPublic = row.public;
     slot.resumed = { entryFill: row.entryFill };
@@ -411,6 +441,7 @@ export class Runner {
         if (!slot.published) return; // a call that is not on record has no alerts
         const value = e.type === 'WARNING' ? e.p : e.bid;
         this.track('insertEvent', () => repo.insertEvent(e.callId, e.type, at, value));
+        slot.events.push({ type: e.type, value, ts: nowSec });
         this.deps.bus.publish({ t: 'event', callId: e.callId, type: e.type, value });
         this.hook('onEvent', () => this.hooks.onEvent?.(e.callId, e.type, value));
         return;

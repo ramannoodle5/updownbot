@@ -14,13 +14,29 @@ export const SILENCE_MS = 15_000;
 const CLOSE_AUTH = 4401;
 /** After this many token refusals in a row, connect anonymously (free feed) instead of looping. */
 const AUTH_FAILURES_BEFORE_FALLBACK = 3;
+/** How long the anonymous fallback lasts before the token is tried again. */
+export const FALLBACK_MS = 5 * 60_000;
+/** The gateway closes a socket that has not authenticated within 5 s; never wait longer than this for a token. */
+export const TOKEN_TIMEOUT_MS = 3000;
+
+/** The token, or null if `getToken` fails or takes longer than `ms`. */
+function tokenWithin(getToken: () => Promise<string | null>, ms: number): Promise<string | null> {
+  return new Promise((done) => {
+    const timer = setTimeout(() => done(null), ms);
+    getToken().then(
+      (t) => { clearTimeout(timer); done(t); },
+      () => { clearTimeout(timer); done(null); },
+    );
+  });
+}
 
 export interface LiveConnectionOpts {
   url: string;
   getToken(): Promise<string | null>;
   onMessage(msg: ServerMessage): void;
   onStatus(status: LiveStatus): void;
-  onAuthFallback?(): void;
+  /** true: the token was refused repeatedly and the tab fell back to the free feed; false: it recovered. */
+  onAuthFallback?(on: boolean): void;
 }
 
 /** Browser WebSocket to the gateway: auth on open, backoff reconnects, a silence watchdog. */
@@ -28,7 +44,11 @@ export class LiveConnection {
   private ws: WebSocket | null = null;
   private attempt = 0;
   private authFailures = 0;
-  private anonymous = false;
+  /** Anonymous (free feed) until this time after repeated token refusals. */
+  private anonymousUntil = 0;
+  private fellBack = false;
+  /** The current socket sent a non-null token. */
+  private sentToken = false;
   private stopped = false;
   private retry: ReturnType<typeof setTimeout> | null = null;
   private watchdog: ReturnType<typeof setInterval> | null = null;
@@ -72,18 +92,15 @@ export class LiveConnection {
       return this.schedule();
     }
     this.ws = ws;
+    this.sentToken = false;
     this.lastMsgAt = Date.now();
     ws.onopen = () => {
       void (async () => {
-        let token: string | null = null;
-        if (!this.anonymous) {
-          try {
-            token = await this.o.getToken();
-          } catch {
-            token = null;
-          }
-        }
-        if (this.ws === ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ op: 'auth', token }));
+        const anonymous = Date.now() < this.anonymousUntil;
+        const token = anonymous ? null : await tokenWithin(() => this.o.getToken(), TOKEN_TIMEOUT_MS);
+        if (this.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
+        ws.send(JSON.stringify({ op: 'auth', token }));
+        this.sentToken = token !== null;
       })();
     };
     ws.onmessage = (ev) => {
@@ -96,7 +113,13 @@ export class LiveConnection {
       }
       if (msg.t === 'snapshot') {
         this.attempt = 0;
-        this.authFailures = 0;
+        if (this.sentToken) {
+          this.authFailures = 0;
+          if (this.fellBack) {
+            this.fellBack = false;
+            this.o.onAuthFallback?.(false);
+          }
+        }
         this.o.onStatus('live');
       }
       this.o.onMessage(msg);
@@ -104,9 +127,12 @@ export class LiveConnection {
     ws.onclose = (ev) => {
       if (this.ws !== ws) return;
       this.ws = null;
-      if (ev.code === CLOSE_AUTH && !this.anonymous && ++this.authFailures >= AUTH_FAILURES_BEFORE_FALLBACK) {
-        this.anonymous = true;
-        this.o.onAuthFallback?.();
+      // Only a refused token counts (not a timeout before auth, nor a null token).
+      if (ev.code === CLOSE_AUTH && this.sentToken && ++this.authFailures >= AUTH_FAILURES_BEFORE_FALLBACK) {
+        this.authFailures = 0;
+        this.anonymousUntil = Date.now() + FALLBACK_MS;
+        this.fellBack = true;
+        this.o.onAuthFallback?.(true);
       }
       this.schedule();
     };

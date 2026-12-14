@@ -7,7 +7,7 @@ import {
 } from 'lightweight-charts';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ResultSummary } from '../../../../engine/src/bus.ts';
-import { buildMarkers, CHART_COLORS, chartPalette, toCandles, toVolume, withAlpha, type ChartPalette } from '../../lib/chartData';
+import { buildMarkers, CHART_COLORS, markersInRange, chartPalette, toCandles, toVolume, withAlpha, type ChartPalette } from '../../lib/chartData';
 import { cn } from '../../lib/cn';
 import type { CallState } from '../../lib/live';
 import { WindowLines } from './windowLines';
@@ -55,7 +55,10 @@ export function LiveChart({ kind, bars, interval, window, priceToBeat, priceToBe
   const api = useRef<Api | null>(null);
   const [palette, setPalette] = useState<ChartPalette>(CHART_COLORS);
   const intervalSec = interval === '15s' ? 15 : 60;
-  const markers = useMemo(() => buildMarkers(calls, results, intervalSec, kind, palette), [calls, results, intervalSec, kind, palette]);
+  const markers = useMemo(
+    () => markersInRange(buildMarkers(calls, results, intervalSec, kind, palette), bars, intervalSec),
+    [calls, results, intervalSec, kind, palette, bars],
+  );
 
   useEffect(() => {
     const node = el.current;
@@ -147,9 +150,12 @@ export function LiveChart({ kind, bars, interval, window, priceToBeat, priceToBe
     });
   }, [priceToBeat, priceToBeatEst, palette]);
 
+  const markerKey = markers.map((m) => `${m.id}@${m.time}:${m.text}`).join('|');
   useEffect(() => {
     api.current?.markers.setMarkers(markers.map((m) => ({ ...m, time: ts(m.time) })));
-  }, [markers]);
+    // Keyed on content: the bar range changes every second, the markers rarely.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [markerKey]);
 
   return (
     <div

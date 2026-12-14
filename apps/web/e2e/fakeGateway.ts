@@ -1,6 +1,6 @@
 import type { Bar, MarketWindow, PublishedCall } from '@dexup/core';
 import { WebSocketServer, type WebSocket } from 'ws';
-import type { ResultSummary, ServerMessage } from '../../engine/src/bus.ts';
+import type { ActiveCall, ResultSummary, ServerMessage } from '../../engine/src/bus.ts';
 
 /** Port the e2e web server's NEXT_PUBLIC_LIVE_URL points at (see playwright.config.ts). */
 export const LIVE_PORT = Number(process.env.E2E_LIVE_PORT ?? 8799);
@@ -54,6 +54,9 @@ export function resultFor(window: MarketWindow, outcome: ResultSummary['outcome'
 export class FakeGateway {
   plan: 'free' | 'pro' = 'pro';
   results: ResultSummary[] = [];
+  /** Calls the snapshot carries (current or recently ended, with events already sent). */
+  calls: ActiveCall[] = [];
+  healthy = true;
   readonly auths: unknown[] = [];
   private wss: WebSocketServer | null = null;
   private readonly socks = new Set<WebSocket>();
@@ -88,10 +91,11 @@ export class FakeGateway {
         { window: windowOf('5m'), priceToBeat: ptb('5m'), priceToBeatEst: true },
         { window: windowOf('15m'), priceToBeat: ptb('15m'), priceToBeatEst: false },
       ],
-      calls: [],
+      calls: this.calls,
       bars1s,
       bars1m,
       results: this.results,
+      healthy: this.healthy,
     };
   }
 

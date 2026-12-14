@@ -57,7 +57,7 @@ interface RepoOpts {
   fail?: string[];
   /** Row returned by calloutById (a call already on record for that slug). */
   existing?: CalloutRow | null;
-  existingEvents?: ('WARNING' | 'LOCK_IN')[];
+  existingEvents?: { type: 'WARNING' | 'LOCK_IN'; value: number; at: Date }[];
 }
 
 function fakeRepo(opts: RepoOpts = {}) {
@@ -77,7 +77,7 @@ function fakeRepo(opts: RepoOpts = {}) {
     getKillSwitch: rec('getKillSwitch', opts.killSwitch ?? false),
     recentBars1s: rec('recentBars1s', []),
     calloutById: rec('calloutById', (id) => (opts.existing && opts.existing.id === id ? opts.existing : null)),
-    calloutEventTypes: rec('calloutEventTypes', opts.existingEvents ?? []),
+    calloutEvents: rec('calloutEvents', opts.existingEvents ?? []),
     setFeedHealth: rec('setFeedHealth', undefined),
     setEngineHeartbeat: rec('setEngineHeartbeat', undefined),
   };
@@ -410,15 +410,20 @@ describe('Runner', () => {
     expect(r.db.of('insertEvent').map(([id, type]) => [id, type])).toEqual([[slug, 'WARNING']]);
     const snap = r.runner.snapshotState().calls.find((c) => c.call.id === slug)!;
     expect(snap.public).toBe(true); // as recorded, not the current PUBLIC_MODE
+    const w0 = warnings[0]!;
+    expect(snap.events).toEqual([{ type: 'WARNING', value: w0.t === 'event' ? w0.value : NaN, ts: expect.any(Number) }]);
     expect(snap.call).toMatchObject({ direction: 'DOWN', publishedSec: OPEN + 10, priceToBeat: 99_999, p: existing.p });
     expect(r.onResume).toEqual([[snap.call, `${slug}-down`, 0.47]]);
     expect(r.onCallout.filter(([c]) => c.id === slug)).toEqual([]);
     r.runner.stop();
 
     // Already warned before the restart: not warned again.
-    const again = setup({ repo: { existing, existingEvents: ['WARNING'] } });
+    const again = setup({ repo: { existing, existingEvents: [{ type: 'WARNING', value: 0.41, at: new Date((OPEN + 20) * 1000) }] } });
     await again.play(strongUptrend(), OPEN + 30, OPEN + 60);
     expect(again.msgs.filter((m) => m.t === 'event')).toEqual([]);
+    // The banner survives the restart: the snapshot still carries the earlier warning.
+    expect(again.runner.snapshotState().calls.find((c) => c.call.id === slug)!.events)
+      .toEqual([{ type: 'WARNING', value: 0.41, ts: OPEN + 20 }]);
     again.runner.stop();
   });
 
@@ -431,7 +436,8 @@ describe('Runner', () => {
     expect(snap.windows.map((w) => w.window.kind)).toEqual(['5m', '15m']);
     expect(snap.windows.every((w) => w.window.start === OPEN && w.priceToBeat !== null && w.priceToBeatEst)).toBe(true);
     const call5 = r.callouts().find((c) => c.window.kind === '5m')!;
-    expect(snap.calls).toContainEqual({ call: call5, public: true });
+    expect(snap.calls).toContainEqual({ call: call5, public: true, events: [] });
+    expect(snap.healthy).toBe(true);
     expect(snap.bars1s).toHaveLength(900);
     expect(snap.bars1s.at(-1)!.t).toBe(ticks.at(-1)! - 1);
     const minutes = new Set(r.msgs.flatMap((m) => (m.t === 'bar' ? [Math.floor(m.bar.t / 60)] : [])));
@@ -441,6 +447,38 @@ describe('Runner', () => {
     r.runner.stop();
   });
 
+
+  it('snapshot keeps the last 2 ended windows’ unresolved calls per kind, with their events, until resolved', async () => {
+    const r = setup({ publicMode: true });
+    await r.play(strongUptrend(), OPEN, OPEN + 240, r.fiveMinCalled);
+    const call5 = r.callouts().find((c) => c.window.kind === '5m')!;
+    const ids = () => r.runner.snapshotState().calls.map((c) => c.call.id);
+    // The next window opens: the ended call stays in the snapshot (it is still waiting for its result).
+    await r.runner.tick(OPEN + 300);
+    expect(ids()).toContain(call5.id);
+    expect(r.runner.snapshotState().calls.find((c) => c.call.id === call5.id)).toEqual({ call: call5, public: true, events: [] });
+    await r.runner.tick(OPEN + 600); // one window later: still one of the last two
+    expect(ids()).toContain(call5.id);
+    await r.runner.tick(OPEN + 900); // older than the last two windows: dropped
+    expect(ids()).not.toContain(call5.id);
+
+    // A result removes it at once.
+    const r2 = setup({ publicMode: true });
+    await r2.play(strongUptrend(), OPEN, OPEN + 240, r2.fiveMinCalled);
+    const c2 = r2.callouts().find((c) => c.window.kind === '5m')!;
+    await r2.runner.tick(OPEN + 300);
+    r2.bus.publish({ t: 'result', callId: c2.id, outcome: 'WIN' });
+    expect(r2.runner.snapshotState().calls.map((c) => c.call.id)).not.toContain(c2.id);
+    r.runner.stop();
+    r2.runner.stop();
+  });
+
+  it('snapshot health follows the feeds', async () => {
+    const r = setup({ healthy: false });
+    await r.runner.tick(OPEN);
+    expect(r.runner.snapshotState().healthy).toBe(false);
+    r.runner.stop();
+  });
 
   it('keeps at most 18000 1s bars; snapshot has the last 300 1m bars', async () => {
     const r = setup();

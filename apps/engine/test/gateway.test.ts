@@ -2,7 +2,7 @@ import type { Bar, PublishedCall } from '@dexup/core';
 import { SignJWT } from 'jose';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
-import { Bus, type Plan, type ResultSummary, type ServerMessage } from '../src/bus.ts';
+import { Bus, type ActiveCall, type Plan, type ResultSummary, type ServerMessage } from '../src/bus.ts';
 import { AUTH_TIMEOUT_MS, Gateway, MAX_PAYLOAD_BYTES, RECHECK_MS } from '../src/gateway.ts';
 
 const SECRET = 'test-secret-at-least-32-bytes-long!!';
@@ -69,7 +69,8 @@ function setup(opts: { authTimeoutMs?: number; publicMode?: boolean; duringResul
   const resultQueries: unknown[] = [];
   const known = new Map<string, { publishedSec: number; public: boolean }>();
   const activeCall = call(w5.slug, NOW - 50);
-  const activeCalls = [{ call: activeCall, public: true }];
+  const activeCalls: ActiveCall[] = [{ call: activeCall, public: true, events: [{ type: 'WARNING', value: 0.42, ts: NOW - 20 }] }];
+  const health = { healthy: true };
   gw = new Gateway({
     bus,
     port: 0,
@@ -84,6 +85,7 @@ function setup(opts: { authTimeoutMs?: number; publicMode?: boolean; duringResul
         { window: w15, priceToBeat: 100_001, priceToBeatEst: true },
       ],
       calls: [...activeCalls],
+      healthy: health.healthy,
       bars1s: Array.from({ length: 900 }, (_, i) => bar(NOW - 900 + i)),
       bars1m: Array.from({ length: 300 }, (_, i) => bar(NOW - 18_000 + i * 60)),
     }),
@@ -129,7 +131,7 @@ function setup(opts: { authTimeoutMs?: number; publicMode?: boolean; duringResul
     for (const c of cs) await until(() => c.of('health').length === marks);
   };
   return {
-    bus, plans, known, resultQueries, activeCall, activeCalls, connect, settle,
+    bus, plans, known, resultQueries, activeCall, activeCalls, health, connect, settle,
     setNow: (s: number) => void (now = s),
   };
 }
@@ -142,7 +144,8 @@ describe('Gateway', () => {
     const snap = await pro.waitFor('snapshot');
     expect(snap.windows.map((w) => w.window.kind)).toEqual(['5m', '15m']);
     expect(snap.windows[0]!.priceToBeat).toBe(100_000);
-    expect(snap.calls).toEqual([{ call: s.activeCall, public: true }]);
+    expect(snap.calls).toEqual([{ call: s.activeCall, public: true, events: [{ type: 'WARNING', value: 0.42, ts: NOW - 20 }] }]);
+    expect(snap.healthy).toBe(true);
     expect(snap.bars1s).toHaveLength(900);
     expect(snap.bars1m).toHaveLength(300);
     expect(snap.results.map((r) => r.id)).toEqual(['old-win']);
@@ -257,6 +260,38 @@ describe('Gateway', () => {
     expect(pro.of('plan')).toHaveLength(2);
   });
 
+  it('snapshot carries feed health', async () => {
+    const s = setup();
+    s.health.healthy = false;
+    const free = await s.connect(null);
+    expect((await free.waitFor('snapshot')).healthy).toBe(false);
+  });
+
+  it('snapshot: recently ended calls are gated like active ones; free sockets get no events', async () => {
+    const s = setup();
+    const w0 = { kind: '5m' as const, start: NOW - 1260, end: NOW - 960, slug: `btc-updown-5m-${NOW - 1260}` };
+    const ended = call(w0.slug, NOW - 1250, w0); // ended, unresolved, published 1250 s ago (past the free delay)
+    const paper = call('paper-ended', NOW - 1250, { ...w0, slug: 'paper-ended' });
+    s.activeCalls.push(
+      { call: ended, public: true, events: [{ type: 'LOCK_IN', value: 0.93, ts: NOW - 1000 }] },
+      { call: paper, public: false, events: [] },
+    );
+    const pro = await s.connect(await token(PRO));
+    const free = await s.connect(await token(FREE));
+    const admin = await s.connect(await token(ADMIN));
+    const ids = (c: Client) => c.of('snapshot')[0]!.calls.map((x) => x.call.id);
+    expect(ids(pro)).toEqual([s.activeCall.id, ended.id]);
+    expect(ids(free)).toEqual([ended.id]); // the active call is too recent for free
+    expect(ids(admin)).toEqual([s.activeCall.id, ended.id, paper.id]);
+    expect(pro.of('snapshot')[0]!.calls[1]!.events).toEqual([{ type: 'LOCK_IN', value: 0.93, ts: NOW - 1000 }]);
+    expect(free.of('snapshot')[0]!.calls[0]!.events).toEqual([]);
+    // Their results now reach the browser like any other known call.
+    s.bus.publish({ t: 'result', callId: ended.id, outcome: 'WIN' });
+    await s.settle(pro, free);
+    expect(pro.of('result')).toEqual([{ t: 'result', callId: ended.id, outcome: 'WIN' }]);
+    expect(free.of('result')).toEqual([{ t: 'result', callId: ended.id, outcome: 'WIN' }]);
+  });
+
   it('pro scan includes asks; free scan absent', async () => {
     const s = setup();
     const pro = await s.connect(await token(PRO));
@@ -291,7 +326,7 @@ describe('Gateway', () => {
       duringResults: () => {
         if (fired) return;
         fired = true;
-        s.activeCalls.push({ call: late, public: true });
+        s.activeCalls.push({ call: late, public: true, events: [] });
         s.bus.publish({ t: 'callout', call: late, public: true });
       },
     });

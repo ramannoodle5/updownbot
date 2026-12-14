@@ -4,7 +4,6 @@ import { config } from '@dexup/core';
 import { jwtVerify } from 'jose';
 import { type WebSocket, WebSocketServer } from 'ws';
 import type { ActiveCall, Bus, LiveMessage, Plan, ResultSummary, ServerMessage, WindowInfo } from './bus.ts';
-import type { CalloutRow } from './db/repo.ts';
 
 /** A socket must authenticate this soon after connecting, or it is closed (code 4401). */
 export const AUTH_TIMEOUT_MS = 5_000;
@@ -36,7 +35,7 @@ export interface GatewayDeps {
   publicMode: boolean;
   adminIds: ReadonlySet<string>;
   planFor(userId: string): Promise<Plan>;
-  snapshotState(): { windows: WindowInfo[]; calls: ActiveCall[]; bars1s: SnapshotBars; bars1m: SnapshotBars };
+  snapshotState(): { windows: WindowInfo[]; calls: ActiveCall[]; bars1s: SnapshotBars; bars1m: SnapshotBars; healthy: boolean };
   recentResults(opts: { limit: number; publicOnly: boolean; publishedBeforeSec?: number }): Promise<ResultSummary[]>;
   /** Publish time and visibility of a call this process has not seen (e.g. published before a restart). */
   callInfo(callId: string): Promise<CallInfo | null>;
@@ -60,25 +59,7 @@ interface Sock {
   lastAuthMs: number;
 }
 
-export function toResultSummary(r: CalloutRow): ResultSummary {
-  return {
-    id: r.id,
-    kind: r.kind as ResultSummary['kind'],
-    slug: r.slug,
-    windowStart: r.windowStart,
-    windowEnd: r.windowEnd,
-    publishedSec: Math.floor(r.publishedAt.getTime() / 1000),
-    direction: r.direction as ResultSummary['direction'],
-    grade: r.grade as ResultSummary['grade'],
-    p: r.p,
-    askAtPublish: r.askAtPublish,
-    entryFill: r.entryFill,
-    priceToBeat: r.priceToBeat,
-    outcome: r.outcome!,
-    pnlUsd: r.pnlUsd,
-    public: r.public,
-  };
-}
+export { toResultSummary } from './bus.ts';
 
 const errMsg = (err: unknown): string => (err as Error)?.message ?? String(err);
 
@@ -244,11 +225,14 @@ export class Gateway {
       // synchronous step, so no live message can fall between the snapshot and going live.
       const now = this.nowSec();
       const st = this.deps.snapshotState();
-      const calls = st.calls.filter(
-        (c) => s.admin || (c.public && (!free || c.call.publishedSec <= now - config.freeDelaySec)),
-      );
+      // Free sockets never get events live, so a snapshot does not carry them either.
+      const calls = st.calls
+        .filter((c) => s.admin || (c.public && (!free || c.call.publishedSec <= now - config.freeDelaySec)))
+        .map((c) => (free ? { ...c, events: [] } : c));
       for (const c of st.calls) this.calls.set(c.call.id, { publishedSec: c.call.publishedSec, public: c.public });
-      this.send(s, { t: 'snapshot', windows: st.windows, calls, bars1s: st.bars1s, bars1m: st.bars1m, results });
+      this.send(s, {
+        t: 'snapshot', windows: st.windows, calls, bars1s: st.bars1s, bars1m: st.bars1m, results, healthy: st.healthy,
+      });
       s.ready = true;
     } catch (err) {
       this.log(`snapshot failed: ${errMsg(err)}`);

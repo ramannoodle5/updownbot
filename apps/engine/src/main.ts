@@ -55,7 +55,7 @@ function bindRepo(db: Db): RunnerRepo {
     setFeedHealth: (lastSeen) => repo.setFeedHealth(db, lastSeen),
     setEngineHeartbeat: (hb) => repo.setEngineHeartbeat(db, hb),
     calloutById: (id) => repo.calloutById(db, id),
-    calloutEventTypes: (id) => repo.calloutEventTypes(db, id),
+    calloutEvents: (id) => repo.calloutEventList(db, id),
   };
 }
 

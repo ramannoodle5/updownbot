@@ -12,6 +12,8 @@ test.afterAll(async () => gw.stop());
 test.beforeEach(() => {
   gw.plan = 'pro';
   gw.results = [];
+  gw.calls = [];
+  gw.healthy = true;
 });
 
 async function open(page: Page, path = '/app') {
@@ -106,6 +108,20 @@ test('shows Reconnecting… when the gateway drops, then recovers with a fresh s
   await expect(page.getByRole('status').filter({ hasText: 'Reconnecting…' })).toBeVisible();
   await expect(page.getByTestId('live-status')).toHaveText('live', { timeout: 10_000 });
   expect(gw.connected).toBe(1);
+});
+
+test('a reload keeps the active call and its warning; unhealthy feeds show data paused', async ({ page }) => {
+  const w = windowOf('5m');
+  gw.calls = [{ call: callFor(w), public: true, events: [{ type: 'WARNING', value: 0.41, ts: Math.floor(Date.now() / 1000) - 2 }] }];
+  gw.healthy = false;
+  await page.goto('/app');
+  await expect(page.getByTestId('live-status')).toHaveText('data paused');
+  const panel = page.getByTestId('callout-panel');
+  await expect(panel.getByRole('alert')).toContainText('Momentum turned against this call');
+  // No scan yet (or a stale one): the Polymarket row stays hidden rather than showing an old price.
+  await expect(panel.getByTestId('poly-now')).toHaveCount(0);
+  gw.send({ t: 'health', healthy: true });
+  await expect(page.getByTestId('live-status')).toHaveText('live');
 });
 
 test('on a phone the chart stacks above the panel and nothing overflows', async ({ page }) => {

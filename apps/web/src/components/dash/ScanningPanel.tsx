@@ -3,6 +3,17 @@ import { Button } from '../ui/Button';
 import { Card } from '../ui/Card';
 import { AgreementMeter } from './AgreementMeter';
 
+/** Before the gateway states the plan: neither a live call nor an upgrade prompt. */
+export function ConnectingPanel() {
+  return (
+    <Card className="p-5 sm:p-6" data-testid="connecting-panel">
+      <p className="text-xs font-semibold uppercase tracking-[0.16em] text-muted">Live call</p>
+      <p className="mt-3 text-lg font-semibold text-text">Connecting…</p>
+      <p className="mt-2 text-sm text-muted">Checking your plan and loading the live feed.</p>
+    </Card>
+  );
+}
+
 export const FREE_PROMPT = 'Live calls are for Pro. Free shows every call 15 minutes later.';
 
 /**

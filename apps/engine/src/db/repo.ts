@@ -185,9 +185,10 @@ export async function setDailyHashUrl(db: Db, day: string, url: string): Promise
 }
 
 /** Alert types already recorded for a call (to resume without repeating them). */
-export async function calloutEventTypes(db: Db, calloutId: string): Promise<('WARNING' | 'LOCK_IN')[]> {
-  const r = await db.selectDistinct({ type: calloutEvents.type }).from(calloutEvents).where(eq(calloutEvents.calloutId, calloutId));
-  return r.map((x) => x.type);
+/** A call's recorded warnings and lock-in nudges, oldest first. */
+export async function calloutEventList(db: Db, calloutId: string): Promise<{ type: 'WARNING' | 'LOCK_IN'; value: number; at: Date }[]> {
+  return db.select({ type: calloutEvents.type, value: calloutEvents.value, at: calloutEvents.at })
+    .from(calloutEvents).where(eq(calloutEvents.calloutId, calloutId)).orderBy(asc(calloutEvents.at), asc(calloutEvents.id));
 }
 
 /** Stored daily hashes whose GitHub commit has not succeeded yet, oldest first. */

@@ -4,7 +4,7 @@ import { eq, sql } from 'drizzle-orm';
 import { createDb, type Db } from '../src/db/client.ts';
 import {
   calloutsForDay, getKillSwitch, insertCallout, insertDailyHash, lastDailyHash, pendingCallouts, planFor,
-  calloutById, calloutEventTypes, setEngineHeartbeat, setFeedHealth, dailyHashesWithoutUrl, deletePushSubscription, insertEvent, pushTargets, recentBars1s, setDailyHashUrl, recentResults, resolveCallout, setEntryFill, upsertBars1s,
+  calloutById, calloutEventList, setEngineHeartbeat, setFeedHealth, dailyHashesWithoutUrl, deletePushSubscription, insertEvent, pushTargets, recentBars1s, setDailyHashUrl, recentResults, resolveCallout, setEntryFill, upsertBars1s,
 } from '../src/db/repo.ts';
 import { engineState, profiles, pushSubscriptions } from '../src/db/schema.ts';
 
@@ -192,13 +192,16 @@ describe.skipIf(!process.env.DATABASE_URL)('repo', () => {
     expect((await pushTargets(db, now)).map((t) => t.endpoint)).toEqual(['e1', 'e3']);
   });
 
-  it('calloutEventTypes lists recorded alert types once each', async () => {
+  it('calloutEventList lists a call’s recorded alerts, oldest first', async () => {
     const at = new Date(1_800_000_100_000);
-    expect(await calloutEventTypes(db, 'c1')).toEqual([]);
+    expect(await calloutEventList(db, 'c1')).toEqual([]);
+    await insertEvent(db, 'c1', 'LOCK_IN', new Date(at.getTime() + 5000), 0.92);
     await insertEvent(db, 'c1', 'WARNING', at, 0.4);
-    await insertEvent(db, 'c1', 'WARNING', at, 0.3);
     await insertEvent(db, 'c2', 'LOCK_IN', at, 0.91);
-    expect(await calloutEventTypes(db, 'c1')).toEqual(['WARNING']);
+    expect(await calloutEventList(db, 'c1')).toEqual([
+      { type: 'WARNING', value: 0.4, at },
+      { type: 'LOCK_IN', value: 0.92, at: new Date(at.getTime() + 5000) },
+    ]);
   });
 
   it('dailyHashesWithoutUrl lists uncommitted days, oldest first', async () => {

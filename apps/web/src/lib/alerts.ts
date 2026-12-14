@@ -5,7 +5,8 @@ export interface AlertPrefs {
   aPlusOnly: boolean;
 }
 
-export const DEFAULT_PREFS: AlertPrefs = { sound: true, push: false, aPlusOnly: false };
+/** Everything is opt-in: no sound until the user turns it on. */
+export const DEFAULT_PREFS: AlertPrefs = { sound: false, push: false, aPlusOnly: false };
 const KEY = 'dexup.alerts';
 
 export function loadPrefs(): AlertPrefs {

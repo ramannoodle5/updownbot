@@ -1,6 +1,6 @@
 import { INDICATORS } from '@dexup/core';
 import { cents, polymarketUrl } from '../../lib/format';
-import { centsFloor } from '../../lib/dash';
+import { centsFloor, priceOk } from '../../lib/dash';
 import type { CallState, LiveEvent } from '../../lib/live';
 import { buttonClass } from '../ui/Button';
 import { Card } from '../ui/Card';
@@ -33,7 +33,7 @@ function Banner({ ev, direction }: { ev: LiveEvent; direction: 'UP' | 'DOWN' }) 
  */
 export function CalloutPanel({ active, events, ask }: { active: CallState; events: LiveEvent[]; ask: number | null }) {
   const c = active.call;
-  const ok = ask !== null && ask <= c.maxPrice + 1e-9;
+  const ok = ask !== null && priceOk(ask, c.maxPrice);
   return (
     <Card glow className="relative p-5 sm:p-6" data-testid="callout-panel">
       <div className="flex items-center justify-between gap-3 text-xs">

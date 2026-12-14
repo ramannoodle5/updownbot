@@ -4,7 +4,7 @@ import type { MarketKind } from '@dexup/core';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { loadPrefs, savePrefs, shouldAlert, DEFAULT_PREFS, type AlertPrefs } from '../../lib/alerts';
 import { cn } from '../../lib/cn';
-import { askFor, mergeTodayRows, type TodayRow } from '../../lib/dash';
+import { askFor, liveDot, mergeTodayRows, panelMode, type TodayRow } from '../../lib/dash';
 import { useLive, type LiveHook } from '../../lib/live';
 import { LiveChart, type ChartInterval } from '../chart/LiveChart';
 import { Card } from '../ui/Card';
@@ -14,7 +14,7 @@ import { CalloutPanel } from './CalloutPanel';
 import { IndicatorDrawer } from './IndicatorDrawer';
 import { MarketTabs } from './MarketTabs';
 import { RecentResults } from './RecentResults';
-import { ScanningPanel } from './ScanningPanel';
+import { ConnectingPanel, ScanningPanel } from './ScanningPanel';
 import { TodayStats } from './TodayStats';
 
 export interface DashboardProps {
@@ -30,12 +30,13 @@ export interface DashboardProps {
   today: TodayRow[];
 }
 
+const DOT = { neutral: 'bg-muted/60', bad: 'bg-down', live: 'bg-accent-bright animate-pulse-dot' } as const;
+
 function StatusDot({ status, healthy }: Pick<LiveHook, 'status' | 'healthy'>) {
-  const [label, tone] =
-    status !== 'live' ? ['Reconnecting…', 'bg-down'] : !healthy ? ['data paused', 'bg-down'] : ['live', 'bg-accent-bright animate-pulse-dot'];
+  const { label, tone } = liveDot(status, healthy);
   return (
     <span data-testid="live-status" className="inline-flex items-center gap-2 text-sm text-muted">
-      <span className={cn('h-2 w-2 rounded-full', tone)} aria-hidden="true" />
+      <span className={cn('h-2 w-2 rounded-full', DOT[tone])} aria-hidden="true" />
       {label}
     </span>
   );
@@ -69,6 +70,18 @@ function usePrefs(): [AlertPrefs, (p: AlertPrefs) => void] {
   return [prefs, update];
 }
 
+/** Wall clock (ms), ticking every second, for staleness checks that must update without new messages. */
+function useNowMs(): number {
+  const [now, setNow] = useState(0);
+  useEffect(() => {
+    const tick = () => setNow(Date.now());
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, []);
+  return now;
+}
+
 /** Plays the callout sound once for each call that arrives live while its window is still open. */
 function useCalloutSound(live: LiveHook, prefs: AlertPrefs): void {
   const heard = useRef<string | null>(null);
@@ -89,10 +102,12 @@ export function Dashboard({ initialKind, liveUrl, isAdmin, paper, guest, today }
   const live = useLive(kind, liveUrl);
   const [prefs, setPrefs] = usePrefs();
   useCalloutSound(live, prefs);
+  const nowMs = useNowMs();
 
   const entitled = live.plan === 'pro' || isAdmin;
   const todayRows = useMemo(() => mergeTodayRows(today, live.results), [today, live.results]);
   const active = live.activeCall;
+  const mode = panelMode({ plan: live.plan, isAdmin, hasCall: !!active, paper });
 
   const pick = (k: MarketKind) => {
     setKind(k);
@@ -159,10 +174,12 @@ export function Dashboard({ initialKind, liveUrl, isAdmin, paper, guest, today }
         </div>
 
         <div className="min-w-0 space-y-4">
-          {active ? (
-            <CalloutPanel active={active} events={live.events} ask={askFor(live.scan, active.call.direction)} />
+          {mode === 'connecting' ? (
+            <ConnectingPanel />
+          ) : mode === 'call' && active ? (
+            <CalloutPanel active={active} events={live.events} ask={askFor(live.scan, active.call.direction, nowMs)} />
           ) : (
-            <ScanningPanel entitled={entitled} paper={paper && !isAdmin} scan={live.scan} />
+            <ScanningPanel entitled={mode !== 'upgrade'} paper={mode === 'paper'} scan={live.scan} />
           )}
           <Card className="space-y-4 p-5">
             <TodayStats rows={todayRows} />

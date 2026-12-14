@@ -8,9 +8,9 @@ import { CalloutPanel } from '../src/components/dash/CalloutPanel';
 import { IndicatorDrawer } from '../src/components/dash/IndicatorDrawer';
 import { MarketTabs } from '../src/components/dash/MarketTabs';
 import { RecentResults } from '../src/components/dash/RecentResults';
-import { ScanningPanel } from '../src/components/dash/ScanningPanel';
+import { ConnectingPanel, ScanningPanel } from '../src/components/dash/ScanningPanel';
 import { TodayStats } from '../src/components/dash/TodayStats';
-import { askFor, centsFloor, formatTodayStats, mergeTodayRows, todayStats, type TodayRow } from '../src/lib/dash';
+import { askFor, centsFloor, formatTodayStats, liveDot, mergeTodayRows, panelMode, priceOk, todayStats, type TodayRow } from '../src/lib/dash';
 import { parsePushBody } from '../src/lib/pushSub';
 import { DEFAULT_PREFS, loadPrefs, savePrefs, shouldAlert, vapidKeyBytes } from '../src/lib/alerts';
 
@@ -164,11 +164,52 @@ describe('today stats', () => {
 });
 
 describe('askFor', () => {
+  const scan = { t: 'scan' as const, kind: '5m' as const, agree: 1, total: 31, direction: 'UP' as const, grade: 'B' as const, askUp: 0.55, askDown: 0.47, receivedMs: 10_000 };
   it('picks the called side ask from the scan of the same market', () => {
-    const scan = { t: 'scan' as const, kind: '5m' as const, agree: 1, total: 31, direction: 'UP' as const, grade: 'B' as const, askUp: 0.55, askDown: 0.47 };
-    expect(askFor(scan, 'UP')).toBe(0.55);
-    expect(askFor(scan, 'DOWN')).toBe(0.47);
-    expect(askFor(null, 'UP')).toBeNull();
+    expect(askFor(scan, 'UP', 10_500)).toBe(0.55);
+    expect(askFor(scan, 'DOWN', 10_500)).toBe(0.47);
+    expect(askFor(null, 'UP', 10_500)).toBeNull();
+  });
+  it('a scan older than 5 s is too stale to show', () => {
+    expect(askFor(scan, 'UP', 15_000)).toBe(0.55);
+    expect(askFor(scan, 'UP', 15_001)).toBeNull();
+  });
+});
+
+describe('price check', () => {
+  it('compares the same rounded cents the panel shows', () => {
+    expect(priceOk(0.64, 0.64)).toBe(true);
+    expect(priceOk(0.6449, 0.649)).toBe(true); // shows 64¢ vs worth it up to 64¢
+    expect(priceOk(0.646, 0.649)).toBe(false); // shows 65¢ vs 64¢
+    expect(priceOk(0.57, 0.57)).toBe(true); // float noise in 0.57 * 100
+  });
+});
+
+describe('panel and status', () => {
+  const base = { plan: 'pro' as const, isAdmin: false, hasCall: false, paper: false };
+  it('nothing is decided until the gateway says the plan', () => {
+    expect(panelMode({ ...base, plan: null })).toBe('connecting');
+    expect(panelMode({ ...base, plan: null, isAdmin: true })).toBe('connecting');
+    expect(panelMode(base)).toBe('scanning');
+    expect(panelMode({ ...base, hasCall: true })).toBe('call');
+    expect(panelMode({ ...base, plan: 'free' })).toBe('upgrade');
+    expect(panelMode({ ...base, paper: true })).toBe('paper');
+    expect(panelMode({ ...base, plan: 'free', isAdmin: true, paper: true })).toBe('scanning');
+  });
+  it('the dot is neutral until health is known', () => {
+    expect(liveDot('connecting', null)).toEqual({ label: 'Connecting…', tone: 'neutral' });
+    expect(liveDot('live', null)).toEqual({ label: 'Connecting…', tone: 'neutral' });
+    expect(liveDot('reconnecting', true)).toEqual({ label: 'Reconnecting…', tone: 'bad' });
+    expect(liveDot('live', false)).toEqual({ label: 'data paused', tone: 'bad' });
+    expect(liveDot('live', true)).toEqual({ label: 'live', tone: 'live' });
+  });
+});
+
+describe('ConnectingPanel', () => {
+  it('neither a live call nor the upgrade prompt', () => {
+    render(<ConnectingPanel />);
+    expect(screen.getByText('Connecting…')).toBeTruthy();
+    expect(screen.queryByText(/Live calls are for Pro/)).toBeNull();
   });
 });
 
@@ -189,6 +230,7 @@ describe('parsePushBody', () => {
 describe('alerts', () => {
   it('sound respects the on/off and A+ only switches', () => {
     expect(shouldAlert({ sound: true, push: false, aPlusOnly: false }, 'B')).toBe(true);
+    expect(shouldAlert(DEFAULT_PREFS, 'A+')).toBe(false);
     expect(shouldAlert({ sound: true, push: false, aPlusOnly: true }, 'A')).toBe(false);
     expect(shouldAlert({ sound: true, push: false, aPlusOnly: true }, 'A+')).toBe(true);
     expect(shouldAlert({ sound: false, push: true, aPlusOnly: false }, 'A+')).toBe(false);
@@ -197,6 +239,7 @@ describe('alerts', () => {
   it('prefs survive a reload and bad storage falls back to defaults', () => {
     localStorage.clear();
     expect(loadPrefs()).toEqual(DEFAULT_PREFS);
+    expect(DEFAULT_PREFS.sound).toBe(false); // sound is opt-in
     savePrefs({ sound: false, push: true, aPlusOnly: true });
     expect(loadPrefs()).toEqual({ sound: false, push: true, aPlusOnly: true });
     localStorage.setItem('dexup.alerts', '{not json');

@@ -1,17 +1,46 @@
 import type { Direction } from '@dexup/core';
 import type { ResultSummary } from '../../../engine/src/bus.ts';
-import type { ScanMessage } from './live';
+import type { Plan } from '../../../engine/src/bus.ts';
+import type { LiveStatus, ScanMessage } from './live';
+
+const floorCents = (price: number) => Math.floor(price * 100 + 1e-9);
 
 /** Rounds down, so "worth it up to" never overstates the limit (float error tolerated: 0.57 → 57¢). */
 export function centsFloor(price: number): string {
-  return `${Math.floor(price * 100 + 1e-9)}¢`;
+  return `${floorCents(price)}¢`;
 }
 
-/** The live best ask for the called side, from this market's latest scan (Pro only), or null. */
-export function askFor(scan: ScanMessage | null, direction: Direction): number | null {
-  if (!scan) return null;
+/** ✓ when the ask, as shown (rounded cents), is at most the limit, as shown (floored cents). */
+export function priceOk(ask: number, maxPrice: number): boolean {
+  return Math.round(ask * 100) <= floorCents(maxPrice);
+}
+
+/** A scan older than this no longer counts as "Polymarket now". */
+export const SCAN_STALE_MS = 5000;
+
+/** The live best ask for the called side from this market's latest scan (Pro only); null if none or stale. */
+export function askFor(scan: ScanMessage | null, direction: Direction, nowMs: number): number | null {
+  if (!scan || scan.receivedMs === undefined || nowMs - scan.receivedMs > SCAN_STALE_MS) return null;
   const ask = direction === 'UP' ? scan.askUp : scan.askDown;
   return typeof ask === 'number' && Number.isFinite(ask) ? ask : null;
+}
+
+export type PanelMode = 'connecting' | 'call' | 'upgrade' | 'paper' | 'scanning';
+
+/** What the right-hand panel shows. Nothing is decided before the gateway states the plan. */
+export function panelMode(o: { plan: Plan | null; isAdmin: boolean; hasCall: boolean; paper: boolean }): PanelMode {
+  if (o.plan === null) return 'connecting';
+  if (o.hasCall) return 'call';
+  if (o.isAdmin) return 'scanning';
+  if (o.plan !== 'pro') return 'upgrade';
+  return o.paper ? 'paper' : 'scanning';
+}
+
+/** The header's status dot: neutral until feed health is known. */
+export function liveDot(status: LiveStatus, healthy: boolean | null): { label: string; tone: 'neutral' | 'live' | 'bad' } {
+  if (status === 'reconnecting') return { label: 'Reconnecting…', tone: 'bad' };
+  if (status === 'connecting' || healthy === null) return { label: 'Connecting…', tone: 'neutral' };
+  return healthy ? { label: 'live', tone: 'live' } : { label: 'data paused', tone: 'bad' };
 }
 
 /** A settled call, as counted in today's stats. */

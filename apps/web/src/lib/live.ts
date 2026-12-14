@@ -8,7 +8,10 @@ export type { LiveStatus } from './liveSocket';
 export { backoffMs } from './liveSocket';
 
 export type Outcome = ResultSummary['outcome'];
-export type ScanMessage = Extract<LiveMessage, { t: 'scan' }>;
+/** A scan, with the time this tab received it (epoch ms) so a stale Polymarket price can be hidden. */
+export type ScanMessage = Extract<LiveMessage, { t: 'scan' }> & { receivedMs?: number };
+/** What the reducer takes: a gateway message (scans stamped on receipt). */
+export type LiveAction = ServerMessage | ScanMessage;
 
 /** A callout the socket sent (live for Pro, 15 minutes late for free), with its outcome once known. */
 export interface CallState {
@@ -39,7 +42,8 @@ export interface LiveState {
   bars1s: Bar[];
   bars15s: Bar[];
   bars1m: Bar[];
-  healthy: boolean;
+  /** Every primary feed is fresh; null until the first snapshot says. */
+  healthy: boolean | null;
 }
 
 export const BARS_1S_CAP = 900;
@@ -60,7 +64,7 @@ export const initialLive: LiveState = {
   bars1s: [],
   bars15s: [],
   bars1m: [],
-  healthy: true,
+  healthy: null,
 };
 
 const tail = <T>(xs: T[], cap: number): T[] => (xs.length > cap ? xs.slice(-cap) : xs);
@@ -84,7 +88,20 @@ function summaryOf(c: CallState, outcome: Outcome): ResultSummary {
 }
 
 /** Pure reducer: a gateway message applied to the tab's live state. */
-export function reduceLive(s: LiveState, msg: ServerMessage): LiveState {
+const sameEvent = (a: LiveEvent, b: LiveEvent) => a.callId === b.callId && a.type === b.type;
+
+function addEvents(have: LiveEvent[], more: LiveEvent[]): LiveEvent[] {
+  const out = [...have];
+  for (const e of more) if (!out.some((x) => sameEvent(x, e))) out.push(e);
+  return tail(out, EVENTS_CAP);
+}
+
+function addResult(results: ResultSummary[], r: ResultSummary): ResultSummary[] {
+  const rest = results.filter((x) => x.id !== r.id);
+  return [r, ...rest].sort((a, b) => b.publishedSec - a.publishedSec).slice(0, RESULTS_CAP);
+}
+
+export function reduceLive(s: LiveState, msg: LiveAction): LiveState {
   switch (msg.t) {
     case 'snapshot': {
       const outcomes = new Map(msg.results.map((r) => [r.id, r.outcome]));
@@ -94,14 +111,17 @@ export function reduceLive(s: LiveState, msg: ServerMessage): LiveState {
       const ids = new Set(calls.map((c) => c.call.id));
       const windows: LiveState['windows'] = {};
       for (const w of msg.windows) windows[w.window.kind] = w;
+      // Events already sent for these calls, so banners survive a reload or reconnect.
+      const sent = msg.calls.flatMap((c) => (c.events ?? []).map((e) => ({ callId: c.call.id, type: e.type, value: e.value })));
       return {
         ...s,
         ready: true,
         windows,
         calls,
         results: msg.results,
-        events: s.events.filter((e) => ids.has(e.callId)),
+        events: addEvents(s.events.filter((e) => ids.has(e.callId)), sent),
         scan: {},
+        healthy: typeof msg.healthy === 'boolean' ? msg.healthy : s.healthy,
         bars1s: tail(msg.bars1s, BARS_1S_CAP),
         bars15s: tail(resample(msg.bars1s, 15), BARS_15S_CAP),
         bars1m: tail(msg.bars1m, BARS_1M_CAP),
@@ -122,11 +142,14 @@ export function reduceLive(s: LiveState, msg: ServerMessage): LiveState {
         bars1m: foldBar(s.bars1m, b, 60, BARS_1M_CAP),
       };
     }
-    case 'window':
+    case 'window': {
+      const cur = s.windows[msg.window.kind];
+      if (cur && msg.window.start < cur.window.start) return s; // late message for an old window
       return {
         ...s,
         windows: { ...s.windows, [msg.window.kind]: { window: msg.window, priceToBeat: msg.priceToBeat, priceToBeatEst: msg.priceToBeatEst } },
       };
+    }
     case 'scan':
       return { ...s, scan: { ...s.scan, [msg.kind]: msg } };
     case 'callout': {
@@ -137,18 +160,23 @@ export function reduceLive(s: LiveState, msg: ServerMessage): LiveState {
       return { ...s, calls: tail(calls, CALLS_CAP) };
     }
     case 'event': {
-      if (s.events.some((e) => e.callId === msg.callId && e.type === msg.type)) return s;
-      return { ...s, events: tail([...s.events, { callId: msg.callId, type: msg.type, value: msg.value }], EVENTS_CAP) };
+      const e = { callId: msg.callId, type: msg.type, value: msg.value };
+      if (s.events.some((x) => sameEvent(x, e))) return s;
+      return { ...s, events: addEvents(s.events, [e]) };
     }
     case 'result': {
       const i = s.calls.findIndex((c) => c.call.id === msg.callId);
-      if (i < 0) return s;
+      if (i < 0) {
+        // A call this tab never saw (e.g. published before it connected): list it from its summary.
+        if (!msg.summary) return s;
+        const known = s.results.find((r) => r.id === msg.callId);
+        if (known && known.outcome === msg.outcome) return s;
+        return { ...s, results: addResult(s.results, { ...msg.summary, outcome: msg.outcome }) };
+      }
       const c = { ...s.calls[i]!, outcome: msg.outcome };
-      const calls = s.calls.with(i, c);
-      const results = s.results.some((r) => r.id === msg.callId)
-        ? s.results.map((r) => (r.id === msg.callId ? { ...r, outcome: msg.outcome } : r))
-        : [summaryOf(c, msg.outcome), ...s.results].sort((a, b) => b.publishedSec - a.publishedSec).slice(0, RESULTS_CAP);
-      return { ...s, calls, results };
+      const prev = s.results.find((r) => r.id === msg.callId);
+      const row = msg.summary ?? (prev ? { ...prev, outcome: msg.outcome } : summaryOf(c, msg.outcome));
+      return { ...s, calls: s.calls.with(i, c), results: addResult(s.results, { ...row, outcome: msg.outcome }) };
     }
   }
 }
@@ -157,7 +185,7 @@ export function reduceLive(s: LiveState, msg: ServerMessage): LiveState {
 export interface LiveView {
   plan: Plan | null;
   ready: boolean;
-  healthy: boolean;
+  healthy: boolean | null;
   window: MarketWindow | null;
   priceToBeat: number | null;
   priceToBeatEst: boolean;
@@ -225,11 +253,11 @@ export function useLive(kind: MarketKind, url: string): LiveHook {
       url,
       getToken: accessToken,
       onMessage: (msg) => {
-        dispatch(msg);
+        dispatch(msg.t === 'scan' ? { ...msg, receivedMs: Date.now() } : msg);
         if (msg.t === 'callout') setFresh((f) => [...f.slice(-19), msg.call.id]);
       },
       onStatus: setStatus,
-      onAuthFallback: () => setAuthFailed(true),
+      onAuthFallback: setAuthFailed,
     });
     conn.start();
     return () => conn.stop();
