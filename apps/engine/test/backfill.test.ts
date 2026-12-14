@@ -6,7 +6,7 @@ import postgres from 'postgres';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BACKFILL_EVERY_MS, BACKFILL_SEC, BINANCE_KLINES, COINBASE_CANDLES, REQUEST_GAP_MS, SOURCES_KEY,
-  binanceBar, coinbaseBar, createBackfill, dbBackfillStore, mergeRanges, missingMinutes, planRequests, recentBars1m, startBackfill, toRanges,
+  binanceBar, coinbaseBar, coinbaseMinuteRanges, createBackfill, dbBackfillStore, mergeRanges, missingMinutes, planRequests, recentBars1m, startBackfill, toRanges,
   type BackfillStore, type MinuteRange,
 } from '../src/backfill.ts';
 import type { Db } from '../src/db/client.ts';
@@ -344,5 +344,14 @@ describe.skipIf(!process.env.DATABASE_URL)('dbBackfillStore', () => {
     await store.insert([coinbaseBar(candle(3000))], 'coinbase', 1400);
     [row] = await sql`SELECT value FROM engine_state WHERE key = ${SOURCES_KEY}`;
     expect(row!.value).toEqual({ coinbase: [[1500, 1500], [3000, 3000]] });
+    // What the runner reads (main.ts wires it into RunnerRepo.coinbaseMinuteRanges).
+    expect(await coinbaseMinuteRanges(db)).toEqual([[1500, 1500], [3000, 3000]]);
+  });
+
+  it('coinbaseMinuteRanges: none recorded, or a malformed value, reads as no ranges', async () => {
+    await sql`DELETE FROM engine_state WHERE key = ${SOURCES_KEY}`;
+    expect(await coinbaseMinuteRanges(db)).toEqual([]);
+    await sql`INSERT INTO engine_state (key, value) VALUES (${SOURCES_KEY}, ${JSON.stringify({ coinbase: [[1, 2], 'x', [3]] })}::jsonb)`;
+    expect(await coinbaseMinuteRanges(db)).toEqual([[1, 2]]);
   });
 });

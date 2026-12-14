@@ -3,7 +3,8 @@ import {
   type Bar, type BookSnapshot, type DerivSnapshot, type EngineEvent, type Evaluation, type MarketKind,
   type MarketWindow, type ModelSpec, type PublishedCall, type Trade, type Venue, type WindowState,
   type PriceSource, BarAggregator, ExchangeClock, HISTORY_1M_BARS, avgFill, buildContext, config, evaluate, initWindow, modelHistory1m,
-  resample, stepWindow, twap60, warmupStatus, windowFor, withHistory1m, worthIt,
+  resample, stepWindow, takerFee, twap60, warmupStatus, windowFor, withHistory1m, worthIt,
+  type WarmupStatus,
 } from '@dexup/core';
 import { loadModel } from '@dexup/core/node';
 import type { BarRow, CalloutRow, EngineHeartbeat, insertHidden } from './db/repo.ts';
@@ -111,6 +112,20 @@ export const LATE_WINDOW_SEC = 10;
 export const MAX_LATE_RATIO = 0.2;
 /** A primary venue counts as all-late only with at least this many trades in the window. */
 const MIN_VENUE_TRADES = 5;
+/** While warming, progress is logged at most this often (the first line and the completion are immediate). */
+export const WARMUP_LOG_EVERY_SEC = 300;
+/** Exchange-time grace before a bar second closes (main.ts builds its ExchangeClock with it). */
+export const BAR_GRACE_MS = 750;
+
+/**
+ * Local ms from `nowMs` until the next bar second becomes closable on an ExchangeClock with this
+ * offset and grace (local − offset − grace crosses a whole second), plus `marginMs` so the timer
+ * fires just after it. main.ts steps each bar second once, so an early or repeated fire is harmless.
+ */
+export function msToNextBarSecond(nowMs: number, offsetMs: number, graceMs = BAR_GRACE_MS, marginMs = 10): number {
+  const mod = (x: number) => ((x % 1000) + 1000) % 1000;
+  return mod(Math.round(offsetMs) + graceMs - nowMs) + marginMs;
+}
 
 interface Slot {
   state: WindowState;
@@ -215,12 +230,19 @@ export class Runner {
   private offsetMs = 0;
   /** Bar-clock second of the last tick that stepped the windows. */
   private lastStepSec: number | null = null;
-  private warmingLogged: boolean | null = null;
+  /** Warm-up logging: the last progress line (bar-clock second), and whether completion was logged. */
+  private warmLogSec: number | null = null;
+  private warmState: 'warming' | 'warm' | null = null;
+  private warmCompleteLogged = false;
+  private warmLoggedSinceWarm = false;
 
   private readonly onTrade = (t: Trade): void => {
-    this.clock.observe(this.nowMs(), t.tsMs);
     const before = this.agg.lateCount;
     this.agg.add(t);
+    // A replay (Coinbase snapshot on reconnect) is history: its seconds are usually closed, so it is
+    // neither a clock sample nor late flow (it is still deduped against the live prints).
+    if (t.replay) return;
+    this.clock.observe(this.nowMs(), t.tsMs);
     const f = this.flowNow.get(t.venue) ?? { n: 0, late: 0 };
     f.n++;
     if (this.agg.lateCount > before) f.late++;
@@ -234,7 +256,7 @@ export class Runner {
     this.model = deps.model ?? loadModel;
     this.schedule = deps.schedule ?? ((fn, ms) => void setTimeout(fn, ms));
     this.nowMs = deps.nowMs ?? Date.now;
-    this.clock = deps.clock ?? new ExchangeClock();
+    this.clock = deps.clock ?? new ExchangeClock({ graceMs: BAR_GRACE_MS });
     this.primaryVenues = deps.primaryVenues ?? ['binance-fut', 'coinbase'];
     this.log = deps.log ?? ((m) => console.log(`[runner] ${m}`));
     this.hooks = deps.hooks ?? {};
@@ -390,8 +412,9 @@ export class Runner {
       this.deps.bus.publish({ t: 'bar', kind: '1s', bar: b });
       if (b.t % 60 === 59) {
         // Only a minute all 60 seconds of which are buffered: a partial one (a start mid-minute, a
-        // hole after a restart) would be stored for good (insert-if-absent never repairs it).
-        const secs = this.since(b.t - 59);
+        // hole after a restart) would be stored for good (insert-if-absent never repairs it). A tick
+        // can close several seconds, so the bars after this minute are left out.
+        const secs = this.since(b.t - 59).filter((x) => x.t <= b.t);
         const minute = secs.length === 60 && secs[0]!.t === b.t - 59 ? resample(secs, 60)[0] : undefined;
         if (minute) this.track('insertBar1m', () => repo.insertBar1m(toRow(minute)));
       }
@@ -483,23 +506,20 @@ export class Runner {
     slot.modelStrike ??= twap60(this.since(w.start - 60), w.start);
     const spec = this.model(kind);
     let ev: Evaluation | null = null;
-    let warming = false;
+    let warm: WarmupStatus | null = null;
     if (ptb !== null && slot.modelStrike !== null && this.bars.length > 0) {
       const ctx = buildContext({
         nowSec, window: w, modelStrike: slot.modelStrike, bars1s: this.bars, book: this.book, deriv: this.deriv,
         bars1mHistory: this.hist1mModel,
       });
       ev = evaluate(ctx, spec);
-      const warm = warmupStatus(ctx);
-      warming = !warm.ready;
-      if (warming !== this.warmingLogged) {
-        this.warmingLogged = warming;
-        this.log(warming ? `warming up, no calls yet: ${warm.missing.join(', ')}` : 'warm: calls enabled');
-      }
+      warm = warmupStatus(ctx);
+      this.logWarmup(warm, nowSec);
     }
-    // Until the context is like training, no new call: the state machine keeps scanning (an open
-    // call still gets its warnings).
-    const stepEval = warming && !slot.state.call ? null : ev;
+    const warming = warm !== null && !warm.ready;
+    // Until the context is like training, the model's read is not used: no new call, and no warning
+    // on an open call (a resumed call still gets its lock-in, which needs no model).
+    const stepEval = warming ? null : ev;
 
     const m = slot.market;
     const books = this.deps.books;
@@ -520,9 +540,34 @@ export class Runner {
       this.deps.bus.publish({
         t: 'scan', kind, agree: ev.agree, total: ev.total, direction: ev.direction, grade: ev.grade, askUp, askDown,
         p: ev.p, pUp: ev.pUp,
-        ...(warming ? { warming: true } : {}),
+        ...(warming ? { warming: true, warmup: { ...warm!.progress } } : {}),
       });
     }
+  }
+
+  /**
+   * Warm-up log lines (shared by both markets, which see the same bars): what is still short at
+   * most every WARMUP_LOG_EVERY_SEC, "warm-up complete: calls enabled" once, and a line if the gate
+   * closes again later (e.g. a feed gap leaves too few traded seconds).
+   */
+  private logWarmup(warm: WarmupStatus, nowSec: number): void {
+    if (warm.ready) {
+      if (this.warmState === 'warm') return;
+      this.warmState = 'warm';
+      if (!this.warmCompleteLogged) this.log('warm-up complete: calls enabled');
+      else if (this.warmLoggedSinceWarm) this.log('warm again: calls enabled');
+      this.warmCompleteLogged = true;
+      this.warmLoggedSinceWarm = false;
+      return;
+    }
+    this.warmState = 'warming';
+    // Throttled even when the gate flaps around a threshold.
+    if (this.warmLogSec !== null && nowSec - this.warmLogSec < WARMUP_LOG_EVERY_SEC) return;
+    this.warmLogSec = nowSec;
+    this.warmLoggedSinceWarm = true;
+    const p = warm.progress;
+    const what = `traded 1s bars ${p.bars1s}/${p.need1s}, model 1m bars ${p.bars1m}/${p.need1m}; short: ${warm.missing.join(', ')}`;
+    this.log(this.warmCompleteLogged ? `warming up again, no calls: ${what}` : `warming up, no calls yet: ${what}`);
   }
 
   private async rollover(kind: MarketKind, w: MarketWindow): Promise<Slot> {
@@ -633,7 +678,7 @@ export class Runner {
         const ask = e.eval.direction === 'UP' ? askUp : askDown;
         const row: HiddenRow = {
           kind: e.window.kind, slug: e.window.slug, at, direction: e.eval.direction, grade: e.eval.grade,
-          p: e.eval.p, agree: e.eval.agree, edge: ask === null ? null : worthIt(e.eval.p, ask).edge, reason: e.reason,
+          p: e.eval.p, agree: e.eval.agree, edge: ask === null ? null : worthIt(e.eval.p, ask, takerFee, e.window.kind).edge, reason: e.reason,
         };
         this.track('insertHidden', () => repo.insertHidden(row));
         return;

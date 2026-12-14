@@ -182,13 +182,14 @@ export class FeedHub extends EventEmitter<FeedHubEvents> {
 
   /**
    * Emits parsed trades. `live` trades mark health and count as data; non-live ones (Coinbase
-   * snapshot replay) are emitted for the aggregator to dedupe but count as control.
+   * snapshot replay) are emitted flagged `replay` for the aggregator to dedupe, count as control,
+   * and are left out of the runner's late-trade ratio.
    */
   private onTrades(trades: (Trade | null)[], live: boolean): FrameResult {
     const ok = trades.filter((t): t is Trade => t !== null);
     if (ok.length === 0) return 'bad';
     if (live) this.health?.mark(ok[0]!.venue, this.now());
-    for (const t of ok) this.safeEmit('trade', t);
+    for (const t of ok) this.safeEmit('trade', live ? t : { ...t, replay: true });
     return live ? 'data' : 'control';
   }
 

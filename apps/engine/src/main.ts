@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import process from 'node:process';
-import type { PublishedCall } from '@dexup/core';
-import { createBackfill, dbBackfillStore, recentBars1m, startBackfill } from './backfill.ts';
+import { ExchangeClock, type PublishedCall } from '@dexup/core';
+import { coinbaseMinuteRanges, createBackfill, dbBackfillStore, startBackfill } from './backfill.ts';
 import { Bus } from './bus.ts';
 import { createDb, type Db } from './db/client.ts';
 import * as repo from './db/repo.ts';
@@ -15,15 +15,9 @@ import { ChainlinkTwap } from './polymarket/rtds.ts';
 import { startPruner } from './pruner.ts';
 import { Push, vapidFromEnv, webPushSend } from './push.ts';
 import { startResolver } from './resolver.ts';
-import { Runner, type RunnerHooks, type RunnerRepo } from './runner.ts';
+import { BAR_GRACE_MS, Runner, msToNextBarSecond, type RunnerHooks, type RunnerRepo } from './runner.ts';
 import { ScalpRunner } from './scalpRunner.ts';
 
-/**
- * Ticks run this long after each second boundary. Trades are bucketed by exchange timestamp and
- * arrive tens of ms later; a trade for an already-closed second is dropped (lateCount), so give
- * them time to land before closing the bar.
- */
-const TICK_OFFSET_MS = 250;
 const MARKET_POLL_MS = 2_000;
 const SHUTDOWN_TIMEOUT_MS = 10_000;
 
@@ -54,7 +48,8 @@ function bindRepo(db: Db): RunnerRepo {
     insertBar1m: (bar) => repo.insertBar1m(db, bar),
     getKillSwitch: () => repo.getKillSwitch(db),
     recentBars1s: (sinceSec) => repo.recentBars1s(db, sinceSec),
-    recentBars1m: (sinceSec) => recentBars1m(db, sinceSec),
+    recentBars1m: (sinceSec) => repo.recentBars1m(db, sinceSec),
+    coinbaseMinuteRanges: () => coinbaseMinuteRanges(db),
     setFeedHealth: (lastSeen) => repo.setFeedHealth(db, lastSeen),
     setEngineHeartbeat: (hb) => repo.setEngineHeartbeat(db, hb),
     calloutById: (id) => repo.calloutById(db, id),
@@ -67,7 +62,9 @@ async function main(): Promise<void> {
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error('DATABASE_URL is not set');
 
-  const health = new Health(parsePrimaryVenues());
+  // Parsed once: Health and the runner's late-trade check use the same list.
+  const primaryVenues = parsePrimaryVenues();
+  const health = new Health(primaryVenues);
   const hub = new FeedHub({ health });
   const books = new ClobBooks();
   const chainlink = new ChainlinkTwap();
@@ -112,9 +109,13 @@ async function main(): Promise<void> {
     onTick: (nowSec) => scalps.tick(nowSec),
   };
 
+  // Bars close, and windows step, on exchange time (see ExchangeClock); main ticks on its boundaries.
+  const clock = new ExchangeClock({ graceMs: BAR_GRACE_MS });
   const runner = new Runner({
     hub,
     health,
+    clock,
+    primaryVenues,
     books,
     chainlink,
     waitForMarket: (window, opts) => waitForMarket(window, { ...opts, intervalMs: MARKET_POLL_MS }),
@@ -195,18 +196,23 @@ async function main(): Promise<void> {
   let stopping = false;
   let timer: NodeJS.Timeout | null = null;
   let inFlight: Promise<void> | null = null;
-  let lastSec = 0;
+  let lastBarSec = -Infinity;
+  // Each tick lands just after the next bar second becomes closable by exchange time (local time −
+  // measured clock offset − BAR_GRACE_MS), so windows step as soon as their second's trades are in.
+  // A tick at a fixed local offset (the old +250 ms) left windows up to ~1.75 s behind exchange time.
   const schedule = () => {
-    timer = setTimeout(loop, 1000 - (Date.now() % 1000) + TICK_OFFSET_MS);
+    const now = Date.now();
+    timer = setTimeout(loop, msToNextBarSecond(now, clock.offsetMs(now)));
   };
   const loop = () => {
     if (stopping) return;
-    const sec = Math.floor(Date.now() / 1000);
-    if (sec > lastSec) {
-      if (inFlight) log(`tick ${sec} skipped: previous tick still running`);
+    const now = Date.now();
+    const barSec = clock.closableSec(now);
+    if (barSec > lastBarSec) {
+      if (inFlight) log(`tick for bar second ${barSec} skipped: previous tick still running`);
       else {
-        lastSec = sec;
-        inFlight = runner.tick(sec).finally(() => void (inFlight = null));
+        lastBarSec = barSec;
+        inFlight = runner.tick(Math.floor(now / 1000)).finally(() => void (inFlight = null));
       }
     }
     schedule();

@@ -59,10 +59,13 @@ describe('FeedHub (local ws server)', () => {
     cb.send(fx('coinbase-market-trades-snapshot'));
     await until(() => trades.length === 3);
     expect(health.snapshot(Date.now()).coinbase).toBe(Infinity);
+    // Snapshot trades are flagged as replays (left out of the late-trade ratio).
+    expect(trades.map((t) => t.replay)).toEqual([true, true, true]);
 
     cb.send(fx('coinbase-market-trades'));
     await until(() => trades.length === 4);
     expect(health.snapshot(Date.now()).coinbase).toBeLessThan(1000);
+    expect(trades[3]!.replay).toBeUndefined();
     expect(hub.parseErrors).toBe(0);
   });
 

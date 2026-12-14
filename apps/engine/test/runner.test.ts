@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import {
-  type Bar, type Level, type MarketKind, type MarketWindow, type ModelSpec, type PublishedCall, type Trade, type Venue, ExchangeClock, V0_MODEL, twap60,
+  type Bar, type Level, type MarketKind, type MarketWindow, type ModelSpec, type PublishedCall, type Trade, type Venue, ExchangeClock, V0_MODEL, config, twap60,
 } from '@dexup/core';
 import { describe, expect, it } from 'vitest';
 import { makeBars } from '../../../packages/core/test/fixtures.ts';
@@ -8,7 +8,7 @@ import { Bus, type LiveMessage } from '../src/bus.ts';
 import type { FeedHubEvents } from '../src/feeds/hub.ts';
 import type { MarketTokens } from '../src/polymarket/gamma.ts';
 import type { CalloutRow } from '../src/db/repo.ts';
-import { Runner, type RunnerRepo } from '../src/runner.ts';
+import { BAR_GRACE_MS, Runner, msToNextBarSecond, type RunnerRepo } from '../src/runner.ts';
 import { calloutRow } from './fixtures/calloutRow.ts';
 
 const T0 = 1_765_584_000; // multiple of 900: both 5m and 15m windows open at T0 + 3600
@@ -16,12 +16,15 @@ const OPEN = T0 + 3600;
 const VENUES: Venue[] = ['binance-fut', 'binance-spot', 'coinbase', 'bybit'];
 
 /** 40 min of chop, then a strong uptrend (one-sided taker flow) that runs on past OPEN. */
-function strongUptrend(): Bar[] {
+function buildStrongUptrend(): Bar[] {
   const chop = makeBars({ n: 2400, drift: 0, buyShare: 0.5, seed: 11 });
   const end = chop[chop.length - 1]!;
   const trend = makeBars({ n: 1500, drift: 1.0, buyShare: 0.7, seed: 12, volPerSec: 6, t0: end.t + 1, p0: end.c });
   return [...chop, ...trend];
 }
+/** Built once (it is deterministic); tests only read it. */
+const STRONG = buildStrongUptrend();
+const strongUptrend = (): Bar[] => STRONG;
 
 /** n seconds of flat chop ending at t0 + n - 1 (default: just before OPEN). */
 function flat(n: number, t0 = OPEN - n): Bar[] {
@@ -166,13 +169,17 @@ function setup(opts: {
   const feed = (b: Bar) => {
     for (const t of barTrades(b, seq)) hub.emit('trade', t);
   };
-  /** Feeds every bar before `fromSec` and ticks once at fromSec, then one bar + one tick per second up to toSec. */
-  const play = async (bars: Bar[], fromSec: number, toSec: number, stop?: () => boolean) => {
+  /**
+   * Feeds every bar before `fromSec` and ticks once at fromSec, then one bar + one tick per second up
+   * to toSec, or until `stop(next second)` is true.
+   */
+  const play = async (bars: Bar[], fromSec: number, toSec: number, stop?: (sec: number) => boolean) => {
     for (const b of bars) if (b.t < fromSec) feed(b);
+    const byT = new Map(bars.map((b) => [b.t, b]));
     clockSec = fromSec;
     await runner.tick(fromSec);
-    for (let s = fromSec + 1; s <= toSec && !stop?.(); s++) {
-      const b = bars.find((x) => x.t === s - 1);
+    for (let s = fromSec + 1; s <= toSec && !stop?.(s); s++) {
+      const b = byT.get(s - 1);
       if (b) feed(b);
       clockSec = s;
       await runner.tick(s);
@@ -188,27 +195,29 @@ function setup(opts: {
 }
 
 describe('Runner', () => {
-  it('publishes one callout in a strong window and persists it', async () => {
-    for (const publicMode of [false, true]) {
-      const r = setup({ publicMode });
-      await r.play(strongUptrend(), OPEN, OPEN + 240);
-      const calls5 = r.callouts().filter((c) => c.window.kind === '5m');
-      expect(calls5).toHaveLength(1);
-      const call = calls5[0]!;
-      expect(call).toMatchObject({ direction: 'UP', id: `btc-updown-5m-${OPEN}`, askAtPublish: 0.5 });
-      expect(['A+', 'A', 'B']).toContain(call.grade);
-      expect(call.publishedSec).toBeGreaterThanOrEqual(OPEN + 5);
+  // Each mode stops 30 s after the 5m call (enough to see no second call follows), so the test
+  // is fast and never near the timeout.
+  it.each([false, true])('publishes one callout in a strong window and persists it (PUBLIC_MODE %s)', async (publicMode) => {
+    const r = setup({ publicMode });
+    const call5 = () => r.callouts().find((c) => c.window.kind === '5m');
+    await r.play(strongUptrend(), OPEN, OPEN + 240, (s) => s > (call5()?.publishedSec ?? Infinity) + 30);
+    expect(r.msgs.filter((m) => m.t === 'scan').length).toBeGreaterThan(2 * 30); // it ran past the call
+    const calls5 = r.callouts().filter((c) => c.window.kind === '5m');
+    expect(calls5).toHaveLength(1);
+    const call = calls5[0]!;
+    expect(call).toMatchObject({ direction: 'UP', id: `btc-updown-5m-${OPEN}`, askAtPublish: 0.5 });
+    expect(['A+', 'A', 'B']).toContain(call.grade);
+    expect(call.publishedSec).toBeGreaterThanOrEqual(OPEN + 5);
 
-      // Every published call was persisted first, once per window, with public = PUBLIC_MODE.
-      const inserted = r.db.of('insertCallout');
-      expect(inserted.map(([c]) => (c as PublishedCall).id)).toEqual(r.callouts().map((c) => c.id));
-      expect(new Set(inserted.map(([c]) => (c as PublishedCall).id)).size).toBe(inserted.length);
-      for (const [, isPublic] of inserted) expect(isPublic).toBe(publicMode);
-      for (const m of r.msgs) if (m.t === 'callout') expect(m.public).toBe(publicMode);
+    // Every published call was persisted first, once per window, with public = PUBLIC_MODE.
+    const inserted = r.db.of('insertCallout');
+    expect(inserted.map(([c]) => (c as PublishedCall).id)).toEqual(r.callouts().map((c) => c.id));
+    expect(new Set(inserted.map(([c]) => (c as PublishedCall).id)).size).toBe(inserted.length);
+    for (const [, isPublic] of inserted) expect(isPublic).toBe(publicMode);
+    for (const m of r.msgs) if (m.t === 'callout') expect(m.public).toBe(publicMode);
 
-      expect(r.onCallout.find(([c]) => c.id === call.id)?.[1]).toBe(`${call.window.slug}-up`);
-      r.runner.stop();
-    }
+    expect(r.onCallout.find(([c]) => c.id === call.id)?.[1]).toBe(`${call.window.slug}-up`);
+    r.runner.stop();
   });
 
   it('entry fill recorded 10s after publish', async () => {
@@ -352,6 +361,39 @@ describe('Runner', () => {
     expect(w.db.of('insertBar1m').map(([b]) => (b as { t: number }).t)).toEqual([OPEN - 240]);
     r.runner.stop();
     w.runner.stop();
+  });
+
+  it('a tick that closes several seconds across minute boundaries still stores each full minute', async () => {
+    const r = setup();
+    for (const b of flat(300, OPEN - 300)) if (b.t < OPEN - 57) r.feed(b);
+    await r.runner.tick(OPEN - 57); // the first tick closes OPEN−300 .. OPEN−58 at once
+    await r.runner.flush();
+    const minutes = r.db.of('insertBar1m').map(([b]) => b as { t: number; o: number; c: number });
+    expect(minutes.map((b) => b.t)).toEqual([OPEN - 300, OPEN - 240, OPEN - 180, OPEN - 120]);
+    // Each minute is its own 60 seconds, not padded with the seconds closed after it.
+    const bars = flat(300, OPEN - 300);
+    for (const m of minutes) expect(m.c).toBe(bars.find((b) => b.t === m.t + 59)!.c);
+    r.runner.stop();
+  });
+
+  it('Coinbase snapshot replays (old seconds) are not late trades; the same trades live are', async () => {
+    const replayAt = async (replay: boolean) => {
+      const r = setup();
+      await r.play(flat(1200), OPEN - 30, OPEN - 20);
+      for (let i = 0; i < 50; i++) {
+        r.hub.emit('trade', { venue: 'coinbase', id: `snap${i}`, tsMs: (OPEN - 200) * 1000 + i, price: 100_000, size: 0.1, side: 'buy', ...(replay ? { replay: true } : {}) });
+      }
+      await r.play([], OPEN - 19, OPEN - 10);
+      return r;
+    };
+    const rep = await replayAt(true);
+    expect(rep.logs.filter((l) => /late/.test(l))).toEqual([]);
+    expect(rep.msgs.filter((m) => m.t === 'health')).toEqual([{ t: 'health', healthy: true }]);
+    expect(rep.db.of('setEngineHeartbeat').map(([hb]) => (hb as { lateRatio: number }).lateRatio).every((x) => x === 0)).toBe(true);
+    rep.runner.stop();
+    const live = await replayAt(false);
+    expect(live.logs.some((l) => l.startsWith('dropping late trades'))).toBe(true);
+    live.runner.stop();
   });
 
   it('persists feed health and the engine heartbeat every 5 s', async () => {
@@ -761,6 +803,21 @@ describe('Runner on exchange time (P0: a PC clock 1.6 s ahead dropped every trad
     });
   }
 
+  it('main ticks just after each bar second becomes closable (msToNextBarSecond)', () => {
+    for (const offset of [0, 1600, -1600, 1878, 42]) {
+      const clock = new ExchangeClock({ graceMs: BAR_GRACE_MS });
+      clock.observe(5_000_000 + offset, 5_000_000); // one trade: offset = local − exchange
+      for (const now of [5_000_123, 5_000_999, 5_001_500]) {
+        const d = msToNextBarSecond(now, clock.offsetMs(now));
+        expect(d).toBeGreaterThanOrEqual(10);
+        expect(d).toBeLessThanOrEqual(1010);
+        // The bar second advances by exactly one at the fire time, and not 11 ms earlier.
+        expect(clock.closableSec(now + d)).toBe(clock.closableSec(now) + 1);
+        expect(clock.closableSec(now + d - 11)).toBe(clock.closableSec(now));
+      }
+    }
+  });
+
   it('a primary venue whose trades all arrive late marks the feeds UNHEALTHY, loudly, until they are on time again', async () => {
     // Coinbase 3 s behind for 30 s (its trades miss their open second), on time otherwise.
     const r = await live(1600, (v, t) => (v === 'coinbase' && t >= OPEN - 60 && t < OPEN - 30 ? 3000 : 50));
@@ -785,7 +842,12 @@ describe('Runner warm-up gate (seen live: a call at p = 0.98 minutes after a col
     const scans = cold.msgs.filter((m): m is Extract<LiveMessage, { t: 'scan' }> => m.t === 'scan');
     expect(scans.length).toBeGreaterThan(200);
     expect(scans.every((s) => s.warming === true)).toBe(true);
-    expect(cold.logs.find((l) => l.startsWith('warming up'))).toMatch(/^warming up, no calls yet: 1s bars 600\/900, .*1m bars 10\/60/);
+    // Progress rides on every warming scan; the log says what is short at most every 5 minutes.
+    expect(scans[0]!.warmup).toEqual({ bars1s: 300, need1s: 600, bars1m: 10, need1m: 60 });
+    expect(scans.at(-1)!.warmup).toEqual({ bars1s: 540, need1s: 600, bars1m: 14, need1m: 60 });
+    const lines = cold.logs.filter((l) => /^warm(ing|-up complete| again)/.test(l));
+    expect(lines).toHaveLength(1); // 241 s of warming: the first line only
+    expect(lines[0]).toMatch(/^warming up, no calls yet: traded 1s bars 300\/600, model 1m bars 10\/60; short: 1s bars 600\/900, /);
     cold.runner.stop();
 
     const warm = setup({ publicMode: true });
@@ -794,7 +856,94 @@ describe('Runner warm-up gate (seen live: a call at p = 0.98 minutes after a col
     await warm.runner.warmUp(OPEN - 600);
     await warm.play(all.filter((b) => b.t >= OPEN - 600), OPEN, OPEN + 240, warm.fiveMinCalled);
     expect(warm.fiveMinCalled()).toBe(true);
-    expect(warm.msgs.some((m) => m.t === 'scan' && m.warming)).toBe(false);
+    expect(warm.msgs.some((m) => m.t === 'scan' && (m.warming || m.warmup))).toBe(false);
+    expect(warm.logs.filter((l) => /^warm(ing|-up complete| again)/.test(l))).toEqual(['warm-up complete: calls enabled']);
     warm.runner.stop();
+  });
+
+  it('logs progress at most every 5 minutes and "warm-up complete" once', async () => {
+    const all = strongUptrend();
+    const r = setup();
+    // 16 minutes of live bars from cold: the 1s gate opens after 900 s, the 1m gate (60 minutes) never.
+    await r.play(all.filter((b) => b.t >= OPEN - 960), OPEN - 959, OPEN);
+    const lines = r.logs.filter((l) => /^warm(ing|-up complete| again)/.test(l));
+    expect(lines).toHaveLength(4); // at OPEN − 959, −659, −359, −59
+    expect(lines.every((l) => l.startsWith('warming up, no calls yet: '))).toBe(true);
+    expect(lines.at(-1)).toMatch(/traded 1s bars 600\/600, model 1m bars (\d+)\/60; short: 1m bars \1\/60$/); // only the 1m bars are short
+    r.runner.stop();
+  }, 15_000); // ~1 s alone: 960 ticks of two cold evaluations
+
+  it('an open call gets no WARNING from a context that is still warming (lock-in still works)', async () => {
+    const slug = `btc-updown-5m-${OPEN}`;
+    // A DOWN call on record, against the strong uptrend: a warmed runner warns (see the resume test).
+    const existing = calloutRow({
+      id: slug, slug, kind: '5m', windowStart: OPEN, windowEnd: OPEN + 300, direction: 'DOWN',
+      publishedAt: new Date((OPEN + 10) * 1000), priceToBeat: 99_999, entryFill: 0.47, public: true,
+    });
+    const cold = setup({ repo: { existing }, bid: 0.95 });
+    await cold.play(strongUptrend().filter((b) => b.t >= OPEN - 600), OPEN + 30, OPEN + 60);
+    expect(cold.msgs.some((m) => m.t === 'scan' && m.warming)).toBe(true);
+    const events = cold.msgs.filter((m) => m.t === 'event');
+    expect(events.map((m) => m.t === 'event' && m.type)).toEqual(['LOCK_IN']);
+    cold.runner.stop();
+  });
+});
+
+describe('5m and 15m are separate markets: neither call blocks or alters the other', () => {
+  /** P(up) = 0.5 always: the market never calls (grade D). */
+  const MUTE = (kind: MarketKind): ModelSpec => ({ ...V0_MODEL(kind), version: `mute-${kind}`, weights: V0_MODEL(kind).weights.map(() => 0) });
+  /** Plays the strong window until 20 s after every market in `wait` has called (both: ~OPEN + 25). */
+  const run = async (model?: (kind: MarketKind) => ModelSpec, wait: MarketKind[] = ['5m', '15m']) => {
+    const r = setup({ model, publicMode: true });
+    const calledAt = (k: MarketKind) => r.callouts().find((c) => c.window.kind === k)?.publishedSec ?? Infinity;
+    await r.play(strongUptrend(), OPEN, OPEN + 300, (s) => wait.every((k) => s > calledAt(k) + 20));
+    return r;
+  };
+  const strip = (c: PublishedCall | undefined) => c && { ...c };
+
+  it('both markets hold a live call at once; muting one leaves the other call identical', async () => {
+    const both = await run();
+    const c5 = both.callouts().find((c) => c.window.kind === '5m');
+    const c15 = both.callouts().find((c) => c.window.kind === '15m');
+    expect(c5).toBeDefined();
+    expect(c15).toBeDefined();
+    expect(c5!.id).not.toBe(c15!.id);
+    // Both live at the same moment, each in the snapshot with its own events.
+    expect(both.runner.snapshotState().calls.map((c) => c.call.id).sort()).toEqual([c5!.id, c15!.id].sort());
+    expect(both.db.of('insertCallout').map(([c]) => (c as PublishedCall).id).sort()).toEqual([c5!.id, c15!.id].sort());
+    both.runner.stop();
+
+    const only5 = await run((k) => (k === '15m' ? MUTE(k) : V0_MODEL(k)), ['5m']);
+    expect(only5.callouts().map(strip)).toEqual([strip(c5)]);
+    only5.runner.stop();
+    const only15 = await run((k) => (k === '5m' ? MUTE(k) : V0_MODEL(k)), ['15m']);
+    expect(only15.callouts().map(strip)).toEqual([strip(c15)]);
+    only15.runner.stop();
+  });
+
+  it("a market's own grade cutoffs and edge never change the other market's call", async () => {
+    const base = await run();
+    const c5 = base.callouts().find((c) => c.window.kind === '5m');
+    const c15 = base.callouts().find((c) => c.window.kind === '15m');
+    base.runner.stop();
+    const strict = { 'A+': { minP: 0.99, minAgree: 1 }, A: { minP: 0.99, minAgree: 1 }, B: { minP: 0.99, minAgree: 1 } };
+    try {
+      config.gradesByKind = { '15m': strict };
+      config.minEdgeByKind = { '15m': 0.5 };
+      const r = await run(undefined, ['5m']);
+      expect(r.callouts().map(strip)).toEqual([strip(c5)]);
+      r.runner.stop();
+      config.gradesByKind = { '5m': strict };
+      config.minEdgeByKind = { '5m': 0.5 };
+      const s = await run(undefined, ['15m']);
+      expect(s.callouts().map(strip)).toEqual([strip(c15)]);
+      // The refused 5m reads are logged as HIDDEN signals of the 5m market only.
+      const hidden = s.db.of('insertHidden').map(([h]) => h as { kind: string; reason: string });
+      expect(hidden.some((h) => h.kind === '5m' && h.reason === 'grade')).toBe(true);
+      s.runner.stop();
+    } finally {
+      config.gradesByKind = {};
+      config.minEdgeByKind = {};
+    }
   });
 });

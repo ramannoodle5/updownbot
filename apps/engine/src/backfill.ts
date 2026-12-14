@@ -281,6 +281,17 @@ export function startBackfill(
 }
 
 /**
+ * The minute ranges [fromSec, toSec] (inclusive minute starts) filled from Coinbase, from engine_state
+ * `bars_1m_sources`: the runner keeps those minutes chart-only (RunnerRepo.coinbaseMinuteRanges).
+ */
+export async function coinbaseMinuteRanges(database: Db): Promise<[number, number][]> {
+  const [row] = await database.select().from(engineState).where(eq(engineState.key, SOURCES_KEY)).limit(1);
+  const list = (row?.value as { coinbase?: unknown } | undefined)?.coinbase;
+  if (!Array.isArray(list)) return [];
+  return list.filter((r): r is [number, number] => Array.isArray(r) && r.length === 2 && r.every((x) => Number.isFinite(x)));
+}
+
+/**
  * bars_1m via Drizzle: insert-if-absent. Coinbase minutes are listed in engine_state
  * `bars_1m_sources` in the same transaction (merged ranges; ranges ending before the cutoff dropped).
  */
