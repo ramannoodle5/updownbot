@@ -97,7 +97,7 @@ describe('LiveConnection auth', () => {
     expect(events).not.toContain('fallback');
   });
 
-  it('falls back to the free feed after 3 refused tokens, then retries the token and recovers', async () => {
+  it('after 3 refused tokens it reports the failure but never goes anonymous (there is no free feed)', async () => {
     let token: string | null = 'bad';
     const events = start(async () => token);
     for (let i = 0; i < 3; i++) {
@@ -106,16 +106,25 @@ describe('LiveConnection auth', () => {
       await vi.advanceTimersByTimeAsync(60_000);
     }
     expect(events).toContain('fallback');
-    // Anonymous now.
-    let ws = await cycle('snapshot');
-    expect(ws.sent).toEqual([{ op: 'auth', token: null }]);
-    // Later the token is tried again (e.g. after a reconnect past the fallback period) and works.
-    token = 'good';
-    await vi.advanceTimersByTimeAsync(5 * 60_000);
-    ws.serverClose(1006);
+    // Still the token, not null.
+    let ws = await cycle(4401);
+    expect(ws.sent).toEqual([{ op: 'auth', token: 'bad' }]);
     await vi.advanceTimersByTimeAsync(60_000);
+    token = 'good';
     ws = await cycle('snapshot');
     expect(ws.sent).toEqual([{ op: 'auth', token: 'good' }]);
     expect(events.at(-2)).toBe('recovered');
+  });
+
+  it('4402 (subscription required) stops reconnecting and reports "refused"', async () => {
+    const events = start(async () => 'tok');
+    await cycle(4402);
+    const sockets = FakeWS.all.length;
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    document.dispatchEvent(new Event('visibilitychange'));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(FakeWS.all.length).toBe(sockets);
+    expect(events.at(-1)).toBe('refused');
+    expect(events).not.toContain('fallback');
   });
 });

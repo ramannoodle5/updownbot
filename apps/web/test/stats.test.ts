@@ -35,10 +35,10 @@ describe('summarize', () => {
     expect(s.all).toMatchObject({ n: 1, wins: 1, winRate: 100 });
   });
 
-  it('excludes calls still inside the 15-minute free delay', () => {
-    const fresh = new Date(NOW.getTime() - 14 * 60_000);
-    const s = summarize([row(), row({ publishedAt: fresh })], NOW);
-    expect(s.all.n).toBe(1);
+  it('no free-tier delay: a settled call counts as soon as it is settled', () => {
+    const recent = new Date(NOW.getTime() - 6 * 60_000);
+    const s = summarize([row(), row({ publishedAt: recent })], NOW);
+    expect(s.all.n).toBe(2);
   });
 
   it('groups by grade, kind and model; never-shown grades are ignored', () => {

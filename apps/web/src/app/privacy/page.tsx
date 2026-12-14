@@ -11,7 +11,7 @@ export default function PrivacyPage() {
         <h2>What we collect</h2>
         <ul>
           <li><strong>Account:</strong> your email address, or your Google sign-in identity if you use Google.</li>
-          <li><strong>Plan:</strong> whether you are on Free or Pro, and until when.</li>
+          <li><strong>Plan:</strong> whether you have an active Pro subscription, and until when.</li>
           <li><strong>Billing:</strong> handled by our payment provider (Stripe). We store a customer reference, never your card number.</li>
           <li><strong>Alerts:</strong> if you turn on push notifications, the browser subscription needed to deliver them.</li>
           <li><strong>Basic logs:</strong> technical logs needed to run and secure the service.</li>

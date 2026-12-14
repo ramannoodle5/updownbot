@@ -27,7 +27,11 @@ describe.skipIf(!process.env.DATABASE_URL)('public data module (db)', () => {
       callRow({ id: 'p3', publishedAt: hoursAgo(3), grade: 'B', kind: '5m', modelVersion: 'v2', outcome: null, pnlUsd: null }),
       callRow({ id: 'void', publishedAt: hoursAgo(2), outcome: 'VOID', pnlUsd: 0 }),
       callRow({ id: 'paper', publishedAt: hoursAgo(1), public: false }),
-      callRow({ id: 'fresh', publishedAt: new Date(now.getTime() - 60_000) }),
+      callRow({ id: 'fresh', publishedAt: new Date(now.getTime() - 60_000) }), // window still open
+      // Window closed 1 min ago and already settled: public right away (no 15-minute delay any more).
+      callRow({ id: 'just-settled', publishedAt: new Date(now.getTime() - 5 * 60_000), windowStart: Math.floor(now.getTime() / 1000) - 360, windowEnd: Math.floor(now.getTime() / 1000) - 60 }),
+      // Window closed, not settled yet: hidden until Polymarket resolves it.
+      callRow({ id: 'unsettled', publishedAt: new Date(now.getTime() - 10 * 60_000), windowStart: Math.floor(now.getTime() / 1000) - 700, windowEnd: Math.floor(now.getTime() / 1000) - 400, outcome: null, pnlUsd: null, resolvedAt: null }),
     ]);
     await ctx.db.insert(scalpResults).values({ calloutId: 'p1', ruleId: '5m-a', entry: 0.55, exit: 0.7, reason: 'TP', pnlUsd: 20 });
     await ctx.db.insert(dailyHashes).values([
@@ -37,37 +41,38 @@ describe.skipIf(!process.env.DATABASE_URL)('public data module (db)', () => {
   });
   afterAll(() => ctx?.close());
 
-  it('getPublicCall hides non-public, delayed and unknown calls', async () => {
+  it('getPublicCall: only settled public calls whose window has ended', async () => {
     expect((await getPublicCall(ctx.db, 'p1', now))?.id).toBe('p1');
     expect(await getPublicCall(ctx.db, 'paper', now)).toBeNull();
-    expect(await getPublicCall(ctx.db, 'fresh', now)).toBeNull();
+    expect(await getPublicCall(ctx.db, 'fresh', now)).toBeNull(); // window still open
     expect(await getPublicCall(ctx.db, 'missing', now)).toBeNull();
-    // Pending public calls are listed (the record shows them); cards check settlement separately.
-    expect((await getPublicCall(ctx.db, 'p3', now))?.outcome).toBeNull();
+    expect(await getPublicCall(ctx.db, 'p3', now)).toBeNull(); // pending: never on the public record
+    expect(await getPublicCall(ctx.db, 'unsettled', now)).toBeNull();
+    expect((await getPublicCall(ctx.db, 'just-settled', now))?.id).toBe('just-settled'); // no 15-minute delay
   });
 
-  it('listPublicCalls: newest first, public and delayed only, with filters and paging', async () => {
+  it('listPublicCalls: newest first, settled public calls only, with filters and paging', async () => {
     const all = await listPublicCalls(ctx.db, {}, { page: 1, pageSize: 50 }, now);
-    expect(all.rows.map((r) => r.id)).toEqual(['void', 'p3', 'p2', 'p1']);
+    expect(all.rows.map((r) => r.id)).toEqual(['just-settled', 'void', 'p2', 'p1']);
     expect(all.total).toBe(4);
     expect((await listPublicCalls(ctx.db, { kind: '15m' }, { page: 1, pageSize: 50 }, now)).rows.map((r) => r.id)).toEqual(['p2']);
-    expect((await listPublicCalls(ctx.db, { grade: 'B' }, { page: 1, pageSize: 50 }, now)).rows.map((r) => r.id)).toEqual(['p3']);
-    expect((await listPublicCalls(ctx.db, { model: 'v2' }, { page: 1, pageSize: 50 }, now)).total).toBe(2);
-    expect((await listPublicCalls(ctx.db, { from: hoursAgo(4.5), to: hoursAgo(2.5) }, { page: 1, pageSize: 50 }, now))
-      .rows.map((r) => r.id)).toEqual(['p3', 'p2']);
+    expect((await listPublicCalls(ctx.db, { grade: 'B' }, { page: 1, pageSize: 50 }, now)).rows).toEqual([]);
+    expect((await listPublicCalls(ctx.db, { model: 'v2' }, { page: 1, pageSize: 50 }, now)).total).toBe(1);
+    expect((await listPublicCalls(ctx.db, { from: hoursAgo(4.5), to: hoursAgo(1.5) }, { page: 1, pageSize: 50 }, now))
+      .rows.map((r) => r.id)).toEqual(['void', 'p2']);
     const page2 = await listPublicCalls(ctx.db, {}, { page: 2, pageSize: 3 }, now);
     expect(page2.rows.map((r) => r.id)).toEqual(['p1']);
     expect(page2.total).toBe(4);
   });
 
-  it('publicStatRows feed summarize only public, delayed rows', async () => {
+  it('publicStatRows feed summarize only settled public rows', async () => {
     const rows = await publicStatRows(ctx.db, now);
-    expect(rows.every((r) => r.public)).toBe(true);
+    expect(rows.every((r) => r.public && r.outcome !== null)).toBe(true);
     expect(rows).toHaveLength(4);
   });
 
   it('recentPublicCalls returns settled public calls only', async () => {
-    expect((await recentPublicCalls(ctx.db, 10, now)).map((r) => r.id)).toEqual(['void', 'p2', 'p1']);
+    expect((await recentPublicCalls(ctx.db, 10, now)).map((r) => r.id)).toEqual(['just-settled', 'void', 'p2', 'p1']);
   });
 
   it('listDailyHashes newest first', async () => {

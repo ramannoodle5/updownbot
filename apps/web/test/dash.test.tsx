@@ -8,7 +8,7 @@ import { CalloutPanel } from '../src/components/dash/CalloutPanel';
 import { IndicatorDrawer } from '../src/components/dash/IndicatorDrawer';
 import { MarketTabs } from '../src/components/dash/MarketTabs';
 import { RecentResults } from '../src/components/dash/RecentResults';
-import { ConnectingPanel, ScanningPanel } from '../src/components/dash/ScanningPanel';
+import { ConnectingPanel, EndedPanel, ScanningPanel } from '../src/components/dash/ScanningPanel';
 import { TodayStats } from '../src/components/dash/TodayStats';
 import { askFor, centsFloor, formatTodayStats, liveDot, mergeTodayRows, panelMode, priceOk, todayStats, type TodayRow } from '../src/lib/dash';
 import { parsePushBody } from '../src/lib/pushSub';
@@ -79,24 +79,59 @@ describe('CalloutPanel', () => {
 });
 
 describe('ScanningPanel', () => {
-  it('free user sees upgrade message, not a live call', () => {
-    render(<ScanningPanel entitled={false} paper={false} scan={null} />);
-    expect(screen.getByText('Live calls are for Pro. Free shows every call 15 minutes later.')).toBeTruthy();
-    expect(screen.getByRole('link', { name: /Go Pro/ }).getAttribute('href')).toBe('/pricing');
-    expect(screen.queryByText(/win chance/)).toBeNull();
-    expect(screen.queryByText(/Scanning/)).toBeNull();
-  });
-
   it('Pro sees scanning with a live agreement meter', () => {
-    render(<ScanningPanel entitled paper={false} scan={{ t: 'scan', kind: '5m', agree: 19, total: 31, direction: 'DOWN', grade: 'C', askUp: 0.5, askDown: 0.5 }} />);
+    render(<ScanningPanel paper={false} scan={{ t: 'scan', kind: '5m', agree: 19, total: 31, direction: 'DOWN', grade: 'C', askUp: 0.5, askDown: 0.5 }} />);
     expect(screen.getByText('Scanning… no call worth taking yet')).toBeTruthy();
     expect(screen.getByText('19 / 31 indicators')).toBeTruthy();
     expect(screen.getByText(/leaning DOWN/)).toBeTruthy();
   });
 
+  it('explains why there is no call: lean, win chance, grade, agreement, the reason and the window rule', () => {
+    render(
+      <ScanningPanel
+        paper={false}
+        window={w5}
+        nowSec={w5.start + 60}
+        scan={{ t: 'scan', kind: '5m', agree: 14, total: 31, direction: 'UP', grade: 'C', askUp: 0.5, askDown: 0.5, p: 0.55 } as never}
+      />,
+    );
+    const why = screen.getByTestId('why-no-call');
+    expect(within(why).getByText('UP')).toBeTruthy();
+    expect(within(why).getByText('55%')).toBeTruthy();
+    expect(within(why).getByText('C')).toBeTruthy();
+    expect(screen.getByText('Not strong enough yet: needs 58% and 18/31 indicators for a B')).toBeTruthy();
+    expect(screen.getByText('Calls can come from 0:05 until 1:00 before close')).toBeTruthy();
+  });
+
+  it('without a win chance in the scan it shows a dash, not a made-up number', () => {
+    render(<ScanningPanel paper={false} window={w5} nowSec={w5.start + 60} scan={{ t: 'scan', kind: '5m', agree: 14, total: 31, direction: 'UP', grade: 'C', askUp: 0.5, askDown: 0.5 }} />);
+    expect(within(screen.getByTestId('why-no-call')).getByText('—')).toBeTruthy();
+  });
+
   it('paper mode tells Pro users calls are not public yet', () => {
-    render(<ScanningPanel entitled paper scan={null} />);
+    render(<ScanningPanel paper scan={null} />);
     expect(screen.getByText(/private testing/)).toBeTruthy();
+  });
+});
+
+describe('EndedPanel (no free tier: the gateway refused the socket)', () => {
+  it('an expired subscription: "Your subscription has ended" + Renew → /pricing', () => {
+    render(<EndedPanel reason="ended" />);
+    expect(screen.getByText('Your subscription has ended')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Renew' }).getAttribute('href')).toBe('/pricing');
+    expect(screen.queryByText(/free/i)).toBeNull();
+    expect(screen.queryByText(/15 minutes/)).toBeNull();
+  });
+
+  it('a sign-in the gateway could not confirm asks to sign in again', () => {
+    render(<EndedPanel reason="auth" />);
+    expect(screen.getByText(/could not confirm your sign-in/)).toBeTruthy();
+    expect(screen.queryByText('Your subscription has ended')).toBeNull();
+  });
+
+  it('a local dev session refused by the engine names the engine setting', () => {
+    render(<EndedPanel reason="local" />);
+    expect(screen.getByText(/LOCAL_VIEWER=admin/)).toBeTruthy();
   });
 });
 
@@ -192,7 +227,9 @@ describe('panel and status', () => {
     expect(panelMode({ ...base, plan: null, isAdmin: true })).toBe('connecting');
     expect(panelMode(base)).toBe('scanning');
     expect(panelMode({ ...base, hasCall: true })).toBe('call');
-    expect(panelMode({ ...base, plan: 'free' })).toBe('upgrade');
+    expect(panelMode({ ...base, plan: 'none' })).toBe('ended');
+    expect(panelMode({ ...base, plan: 'free' })).toBe('ended'); // no free tier any more
+    expect(panelMode({ ...base, plan: 'none', hasCall: true })).toBe('ended'); // never show a call to a refused socket
     expect(panelMode({ ...base, paper: true })).toBe('paper');
     expect(panelMode({ ...base, plan: 'free', isAdmin: true, paper: true })).toBe('scanning');
   });
@@ -202,6 +239,7 @@ describe('panel and status', () => {
     expect(liveDot('reconnecting', true)).toEqual({ label: 'Reconnecting…', tone: 'bad' });
     expect(liveDot('live', false)).toEqual({ label: 'data paused', tone: 'bad' });
     expect(liveDot('live', true)).toEqual({ label: 'live', tone: 'live' });
+    expect(liveDot('refused', true)).toEqual({ label: 'subscription required', tone: 'bad' });
   });
 });
 
@@ -209,7 +247,7 @@ describe('ConnectingPanel', () => {
   it('neither a live call nor the upgrade prompt', () => {
     render(<ConnectingPanel />);
     expect(screen.getByText('Connecting…')).toBeTruthy();
-    expect(screen.queryByText(/Live calls are for Pro/)).toBeNull();
+    expect(screen.queryByText(/subscription has ended/)).toBeNull();
   });
 });
 

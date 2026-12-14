@@ -30,7 +30,7 @@ export default function ResultsPage({ searchParams }: { searchParams: SP }) {
     <div className="mx-auto max-w-6xl px-5 py-14 sm:px-8 sm:py-20">
       <PageHeader eyebrow="Track record" title="Every call, on the record">
         Every callout DexUp has posted, settled on Polymarket’s own result. Nothing is removed or edited. Results
-        assume a $100 buy at the average price 10 seconds after each call. Calls appear here 15 minutes after they are posted.
+        assume a $100 buy at the average price 10 seconds after each call. A call appears here once its window has closed and Polymarket has settled it.
       </PageHeader>
       <Suspense fallback={<ResultsSkeleton />}>
         <Results searchParams={searchParams} />

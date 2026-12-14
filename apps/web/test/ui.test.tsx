@@ -90,18 +90,43 @@ describe('Stat', () => {
   });
 });
 
-describe('PlanCards', () => {
-  const prices = { pro_monthly: null, pro_yearly: null };
-  it('free or signed-out visitors get the checkout forms', () => {
+describe('PlanCards (paid only)', () => {
+  const prices = { pro_monthly: null, pro_yearly: null, founding: null };
+  const keys = (c: HTMLElement) =>
+    [...c.querySelectorAll('form[action="/api/checkout"] input[name="priceKey"]')].map((i) => (i as HTMLInputElement).value);
+
+  it('only Pro monthly and Pro yearly: no Free plan, no $0, no hard-coded price', () => {
     const { container } = render(<PlanCards prices={prices} plan="free" />);
-    expect(container.querySelectorAll('form[action="/api/checkout"]').length).toBe(2);
-    expect(screen.queryByText('Manage subscription')).toBeNull();
+    expect(keys(container)).toEqual(['pro_monthly', 'pro_yearly']);
+    expect(container.textContent).not.toMatch(/\bfree\b/i);
+    expect(container.textContent).not.toContain('$0');
+    expect(container.textContent).not.toMatch(/\$\d/);
+    expect(screen.getAllByText('Price shown at checkout').length).toBe(2);
+    expect(screen.queryByText(/Founding member/)).toBeNull();
+  });
+
+  it('prices come from Stripe; yearly shows the saving', () => {
+    const { container } = render(<PlanCards prices={{
+      pro_monthly: { amount: 2900, currency: 'usd', interval: 'month' },
+      pro_yearly: { amount: 29000, currency: 'usd', interval: 'year' },
+      founding: null,
+    }} />);
+    expect(container.textContent).toContain('$29');
+    expect(container.textContent).toContain('$290');
+    expect(container.textContent).toContain('save 17%');
+  });
+
+  it('the founding card appears only when offered (STRIPE_PRICE_FOUNDING set)', () => {
+    const { container } = render(<PlanCards prices={prices} founding />);
+    expect(keys(container)).toEqual(['pro_monthly', 'pro_yearly', 'founding']);
+    expect(screen.getByText('Founding member, locked for life')).toBeTruthy();
+    expect(screen.getByText(/first 100 members/)).toBeTruthy();
   });
 
   it('a Pro user gets "Manage subscription" (billing portal) instead of a second checkout', () => {
     const { container } = render(<PlanCards prices={prices} plan="pro" />);
     expect(container.querySelector('form[action="/api/checkout"]')).toBeNull();
-    const btn = screen.getByRole('button', { name: 'Manage subscription' });
+    const btn = screen.getAllByRole('button', { name: 'Manage subscription' })[0]!;
     expect(btn.closest('form')?.getAttribute('action')).toBe('/api/portal');
   });
 });

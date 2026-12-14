@@ -16,7 +16,7 @@ import { CalloutPanel } from './CalloutPanel';
 import { IndicatorDrawer } from './IndicatorDrawer';
 import { MarketTabs } from './MarketTabs';
 import { RecentResults } from './RecentResults';
-import { ConnectingPanel, ScanningPanel } from './ScanningPanel';
+import { ConnectingPanel, EndedPanel, ScanningPanel } from './ScanningPanel';
 import { TodayStats } from './TodayStats';
 
 export interface DashboardProps {
@@ -26,9 +26,7 @@ export interface DashboardProps {
   isAdmin: boolean;
   /** PUBLIC_MODE off: calls are admin-only for now. */
   paper: boolean;
-  /** Sign-in is not configured on this server: the tab connects anonymously. */
-  guest: boolean;
-  /** Dev-only local Pro session (LOCAL_USER=pro): shows a small badge, no sign-in notice. */
+  /** Dev-only local Pro session (LOCAL_USER=pro): connects without a token (engine LOCAL_VIEWER=admin). */
   local?: boolean;
   /** Today's settled public calls from the database (live results are merged in). */
   today: TodayRow[];
@@ -100,7 +98,7 @@ function useCalloutSound(live: LiveHook, prefs: AlertPrefs): void {
 }
 
 /** The /app dashboard (spec §6.1): tabs, countdown and live state, the chart, and the callout panel. */
-export function Dashboard({ initialKind, liveUrl, isAdmin, paper, guest, local, today }: DashboardProps) {
+export function Dashboard({ initialKind, liveUrl, isAdmin, paper, local, today }: DashboardProps) {
   const [kind, setKind] = useState<MarketKind>(initialKind);
   const [interval, setInterval_] = useChartInterval();
   const live = useLive(kind, liveUrl);
@@ -113,12 +111,13 @@ export function Dashboard({ initialKind, liveUrl, isAdmin, paper, guest, local, 
   useCalloutSound(live, prefs);
   const nowMs = useNowMs();
 
-  // A guest socket (no Supabase) only gets 'pro' from the engine's dev-only LOCAL_VIEWER mode: treat it as admin.
-  const admin = isAdmin || (guest && live.plan === 'pro');
-  const entitled = live.plan === 'pro' || admin;
+  // Paid only: the gateway only admits Pro and admins, and refuses anyone else (plan 'none' + 4402).
+  const refused = live.plan === 'none' || live.status === 'refused';
+  const entitled = !refused && (live.plan === 'pro' || isAdmin);
   const todayRows = useMemo(() => mergeTodayRows(today, live.results), [today, live.results]);
-  const active = live.activeCall;
-  const mode = panelMode({ plan: live.plan, isAdmin: admin, hasCall: !!active, paper });
+  const active = entitled ? live.activeCall : null;
+  const mode = refused ? 'ended' : panelMode({ plan: live.plan, isAdmin, hasCall: !!active, paper });
+  const endedReason = local ? 'local' : 'ended';
 
   const pick = (k: MarketKind) => {
     setKind(k);
@@ -140,13 +139,6 @@ export function Dashboard({ initialKind, liveUrl, isAdmin, paper, guest, local, 
 
       {local ? (
         <p className="mt-3"><span className="rounded-full border border-border px-2 py-0.5 text-xs text-muted">Local dev session</span></p>
-      ) : guest ? (
-        <p className="mt-3 text-xs text-muted">Sign-in is not set up on this server, so this is the guest view of the live feed.</p>
-      ) : null}
-      {live.authFailed ? (
-        <p role="status" className="mt-3 text-xs text-down">
-          We could not confirm your sign-in, so this is the free feed. Sign out and back in to fix it.
-        </p>
       ) : null}
 
       <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,7fr)_minmax(0,3fr)]">
@@ -174,10 +166,12 @@ export function Dashboard({ initialKind, liveUrl, isAdmin, paper, guest, local, 
                 calls={live.calls}
                 results={live.results}
               />
-              {live.status !== 'live' ? (
+              {live.status !== 'live' || refused ? (
                 <div className="pointer-events-none absolute inset-0 grid place-items-center">
                   <span role="status" className="rounded-full border border-border bg-bg/90 px-4 py-2 text-sm text-text">
-                    {live.ready || live.status === 'reconnecting' ? 'Reconnecting…' : 'Connecting to live data…'}
+                    {refused
+                      ? 'Live data is for subscribers'
+                      : live.ready || live.status === 'reconnecting' ? 'Reconnecting…' : 'Connecting to live data…'}
                   </span>
                 </div>
               ) : null}
@@ -187,12 +181,16 @@ export function Dashboard({ initialKind, liveUrl, isAdmin, paper, guest, local, 
         </div>
 
         <div className="min-w-0 space-y-4">
-          {mode === 'connecting' ? (
+          {mode === 'ended' ? (
+            <EndedPanel reason={endedReason} />
+          ) : live.authFailed && live.status !== 'live' ? (
+            <EndedPanel reason="auth" />
+          ) : mode === 'connecting' ? (
             <ConnectingPanel />
           ) : mode === 'call' && active ? (
             <CalloutPanel active={active} events={live.events} ask={askFor(live.scan, active.call.direction, nowMs)} />
           ) : (
-            <ScanningPanel entitled={mode !== 'upgrade'} paper={mode === 'paper'} scan={live.scan} />
+            <ScanningPanel paper={mode === 'paper'} scan={live.scan} window={live.window} nowSec={nowMs ? nowMs / 1000 : undefined} />
           )}
           <Card className="space-y-4 p-5">
             <TodayStats rows={todayRows} />

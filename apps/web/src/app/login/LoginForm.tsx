@@ -73,7 +73,7 @@ export function LoginForm() {
         </button>
       </form>
       {status.kind === 'error' ? <p role="alert" className="text-sm text-down">{status.message}</p> : null}
-      <p className="text-xs leading-relaxed text-muted">No password needed. New here? The same link creates your free account.</p>
+      <p className="text-xs leading-relaxed text-muted">No password needed. New here? The same link creates your account, then you pick a Pro plan.</p>
     </div>
   );
 }

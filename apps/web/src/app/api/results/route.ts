@@ -5,7 +5,7 @@ import { summarize } from '../../../lib/stats';
 
 const PAGE_SIZE = RESULTS_PAGE_SIZE;
 
-/** Public track record as JSON. Only public calls past the free delay; never scalp data or votes. */
+/** Public track record as JSON. Only settled public calls whose window has ended; never scalp data or votes. */
 export async function GET(request: Request): Promise<Response> {
   const db = getDb();
   if (!db) return Response.json({ error: 'database not configured' }, { status: 503 });

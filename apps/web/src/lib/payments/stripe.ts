@@ -21,9 +21,10 @@ export interface StripeDeps {
 const PRICE_ENV: Record<PriceKey, string> = {
   pro_monthly: 'STRIPE_PRICE_PRO_MONTHLY',
   pro_yearly: 'STRIPE_PRICE_PRO_YEARLY',
+  founding: 'STRIPE_PRICE_FOUNDING',
 };
 
-/** Statuses that keep Pro access (until the period end; planFor enforces the date). past_due is free. */
+/** Statuses that keep Pro access (until the period end; planFor enforces the date). past_due loses access. */
 const PRO_STATUSES = new Set<Stripe.Subscription.Status>(['active', 'trialing']);
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -128,7 +129,11 @@ function envDeps(): StripeDeps {
   return {
     stripe: client,
     webhookSecret,
-    prices: { pro_monthly: process.env.STRIPE_PRICE_PRO_MONTHLY, pro_yearly: process.env.STRIPE_PRICE_PRO_YEARLY },
+    prices: {
+      pro_monthly: process.env.STRIPE_PRICE_PRO_MONTHLY,
+      pro_yearly: process.env.STRIPE_PRICE_PRO_YEARLY,
+      founding: process.env.STRIPE_PRICE_FOUNDING,
+    },
     siteUrl: siteUrl(),
     customerIdFor: async (userId) => {
       const [{ getDb }, { getProfile }] = await Promise.all([import('../db/client'), import('../profiles')]);

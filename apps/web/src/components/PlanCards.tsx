@@ -1,20 +1,17 @@
-import { formatPrice, yearlySavingPct, type PlanPrices } from '../lib/payments/prices';
+import type React from 'react';
+import type { PriceKey } from '../lib/payments/provider';
+import { formatPrice, yearlySavingPct, type PlanPrices, type PriceInfo } from '../lib/payments/prices';
 import { cn } from '../lib/cn';
 import { Badge } from './ui/Badge';
 import { Button, buttonClass } from './ui/Button';
 import { Card } from './ui/Card';
-
-const FREE = [
-  'Every callout, shown 15 minutes after it is posted',
-  'The full public track record, wins and losses',
-  'Share images for every settled call',
-];
 
 const PRO = [
   'Live callouts the moment they are posted',
   'Both markets: BTC 5-minute and 15-minute',
   'Alerts in the tab and push notifications (A+ only if you like)',
   'The full indicator breakdown behind each call',
+  'The live dashboard and chart, with every call graded',
 ];
 
 function Check({ bright }: { bright?: boolean }) {
@@ -25,7 +22,7 @@ function Check({ bright }: { bright?: boolean }) {
   );
 }
 
-function CheckoutButton({ priceKey, label, primary }: { priceKey: 'pro_monthly' | 'pro_yearly'; label: string; primary?: boolean }) {
+function CheckoutButton({ priceKey, label, primary }: { priceKey: PriceKey; label: string; primary?: boolean }) {
   return (
     <form action="/api/checkout" method="post" className="w-full">
       <input type="hidden" name="priceKey" value={priceKey} />
@@ -34,73 +31,133 @@ function CheckoutButton({ priceKey, label, primary }: { priceKey: 'pro_monthly' 
   );
 }
 
+const PER: Record<PriceInfo['interval'], string> = { day: 'per day', week: 'per week', month: 'per month', year: 'per year' };
+
+function Price({ price }: { price: PriceInfo | null }) {
+  return (
+    <div className="mt-6 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+      {price ? (
+        <>
+          <span className="tabular-nums text-4xl font-bold tracking-tight text-text">{formatPrice(price)}</span>
+          <span className="text-sm text-muted">{PER[price.interval]}</span>
+        </>
+      ) : (
+        <span className="text-base text-muted">Price shown at checkout</span>
+      )}
+    </div>
+  );
+}
+
+type Action = 'checkout' | 'teaser' | 'none';
+
+function PlanCard(props: {
+  title: string;
+  badge?: string;
+  blurb: string;
+  price: PriceInfo | null;
+  note?: React.ReactNode;
+  priceKey: PriceKey;
+  cta: string;
+  action: Action;
+  glow?: boolean;
+  primary?: boolean;
+}) {
+  const { title, badge, blurb, price, note, priceKey, cta, action, glow, primary } = props;
+  return (
+    <Card glow={glow} className="relative flex flex-col p-6 sm:p-8">
+      <div className="flex items-center justify-between gap-3">
+        <h3 className="text-lg font-semibold text-text">{title}</h3>
+        {badge ? <Badge tone="accent">{badge}</Badge> : null}
+      </div>
+      <p className="mt-1 text-sm text-muted">{blurb}</p>
+      <Price price={price} />
+      {note ? <p className="mt-1 text-sm text-muted">{note}</p> : null}
+      <ul className="mt-6 flex-1 space-y-3 text-sm text-text/90">
+        {PRO.map((f) => <li key={f} className="flex gap-3"><Check bright />{f}</li>)}
+      </ul>
+      {action === 'checkout' ? (
+        <div className="mt-8"><CheckoutButton priceKey={priceKey} label={cta} primary={primary} /></div>
+      ) : action === 'teaser' ? (
+        <Button href="/pricing" size="lg" variant={primary ? 'primary' : 'secondary'} className="mt-8 w-full">{cta}</Button>
+      ) : null}
+    </Card>
+  );
+}
+
 /**
- * Free vs Pro. With `teaser`, Pro links to /pricing instead of showing checkout buttons.
+ * DexUp is paid only: Pro monthly and Pro yearly, plus a Founding card when STRIPE_PRICE_FOUNDING
+ * is set. Every amount comes from Stripe. With `teaser`, buttons link to /pricing instead of checkout.
  * A Pro user gets "Manage subscription" (billing portal) instead of a second checkout.
  */
-export function PlanCards({ prices, teaser, plan, local }: { prices: PlanPrices; teaser?: boolean; plan?: 'free' | 'pro'; local?: boolean }) {
+export function PlanCards({ prices, teaser, plan, local, founding }: {
+  prices: PlanPrices;
+  teaser?: boolean;
+  plan?: 'free' | 'pro';
+  local?: boolean;
+  /** Show the founding offer (STRIPE_PRICE_FOUNDING is set), even if its price could not be read. */
+  founding?: boolean;
+}) {
   const m = prices.pro_monthly;
   const y = prices.pro_yearly;
   const saving = yearlySavingPct(m, y);
+  const showFounding = !!founding || prices.founding !== null;
+  const subscribed = !teaser && (local || plan === 'pro');
+  const action: Action = teaser ? 'teaser' : subscribed ? 'none' : 'checkout';
   return (
-    <div className="grid gap-5 md:grid-cols-2">
-      <Card className="flex flex-col p-6 sm:p-8">
-        <h3 className="text-lg font-semibold text-text">Free</h3>
-        <p className="mt-1 text-sm text-muted">See how the calls do before you pay anything.</p>
-        <p className="mt-6 text-4xl font-bold tracking-tight text-text">$0</p>
-        <ul className="mt-6 flex-1 space-y-3 text-sm text-text/90">
-          {FREE.map((f) => <li key={f} className="flex gap-3"><Check />{f}</li>)}
-        </ul>
-        <Button href="/login" variant="secondary" size="lg" className="mt-8 w-full">Create a free account</Button>
-      </Card>
-
-      <Card glow className="relative flex flex-col p-6 sm:p-8">
-        <div className="flex items-center justify-between">
-          <h3 className="text-lg font-semibold text-text">Pro</h3>
-          <Badge tone="accent">Live calls</Badge>
-        </div>
-        <p className="mt-1 text-sm text-muted">Every call as it happens, while the price is still worth it.</p>
-        <div className="mt-6 flex flex-wrap items-baseline gap-x-3 gap-y-1">
-          {m ? (
-            <>
-              <span className="tabular-nums text-4xl font-bold tracking-tight text-text">{formatPrice(m)}</span>
-              <span className="text-sm text-muted">per month</span>
-            </>
-          ) : (
-            <span className="text-base text-muted">Price shown at checkout</span>
-          )}
-        </div>
-        {y ? (
-          <p className="mt-1 text-sm text-muted">
-            or <span className="tabular-nums text-text">{formatPrice(y)}</span> per year
-            {saving && saving > 0 ? <span className="text-accent-bright"> (save {saving}%)</span> : null}
-          </p>
-        ) : null}
-        <ul className="mt-6 flex-1 space-y-3 text-sm text-text/90">
-          {PRO.map((f) => <li key={f} className="flex gap-3"><Check bright />{f}</li>)}
-          <li className="flex gap-3"><Check bright />Everything in Free</li>
-        </ul>
-        <div className="mt-8 flex flex-col gap-3">
-          {teaser ? (
-            <Button href="/pricing" size="lg" className="w-full">See Pro plans</Button>
-          ) : local ? (
+    <div>
+      {subscribed ? (
+        <Card className="mb-5 flex flex-col gap-4 p-5 sm:flex-row sm:items-center sm:justify-between">
+          {local ? (
             <p className="text-sm font-medium text-accent-bright">You&apos;re on Pro (local dev account, not a real subscription).</p>
-          ) : plan === 'pro' ? (
+          ) : (
             <>
-              <p className="text-sm font-medium text-accent-bright">You are on Pro.</p>
-              <form action="/api/portal" method="post" className="w-full">
-                <button type="submit" className={buttonClass('secondary', 'lg', 'w-full')}>Manage subscription</button>
+              <p className="text-sm font-medium text-accent-bright">You are on DexUp Pro.</p>
+              <form action="/api/portal" method="post">
+                <button type="submit" className={buttonClass('secondary', 'md')}>Manage subscription</button>
               </form>
             </>
-          ) : (
-            <>
-              <CheckoutButton priceKey="pro_monthly" label="Go Pro monthly" primary />
-              <CheckoutButton priceKey="pro_yearly" label={saving && saving > 0 ? `Go Pro yearly (save ${saving}%)` : 'Go Pro yearly'} />
-            </>
           )}
-        </div>
-        <p className="mt-4 text-xs text-muted">Cancel any time from your account. DexUp never places trades for you.</p>
-      </Card>
+        </Card>
+      ) : null}
+      <div className={cn('grid gap-5', showFounding ? 'md:grid-cols-3' : 'md:grid-cols-2')}>
+        <PlanCard
+          title="Pro monthly"
+          blurb="Every call as it happens, while the price is still worth it."
+          price={m}
+          priceKey="pro_monthly"
+          cta={teaser ? 'Get DexUp Pro' : 'Subscribe monthly'}
+          action={action}
+          primary={!showFounding}
+          glow={!showFounding}
+          badge="Live calls"
+        />
+        <PlanCard
+          title="Pro yearly"
+          blurb="The same Pro access, billed once a year."
+          price={y}
+          note={saving && saving > 0 ? <span className="text-accent-bright">Save {saving}% against monthly</span> : undefined}
+          priceKey="pro_yearly"
+          cta={teaser ? 'See yearly plan' : saving && saving > 0 ? `Subscribe yearly (save ${saving}%)` : 'Subscribe yearly'}
+          action={action}
+        />
+        {showFounding ? (
+          <PlanCard
+            title="Founding member, locked for life"
+            badge="First 100"
+            blurb="Full Pro at the founding price, kept for as long as you stay subscribed."
+            price={prices.founding}
+            note="Only for the first 100 members."
+            priceKey="founding"
+            cta={teaser ? 'Become a founding member' : 'Become a founding member'}
+            action={action}
+            primary
+            glow
+          />
+        ) : null}
+      </div>
+      <p className="mt-5 text-center text-xs text-muted">
+        Cancel any time from your account. DexUp never places trades for you. The settled track record is always public.
+      </p>
     </div>
   );
 }

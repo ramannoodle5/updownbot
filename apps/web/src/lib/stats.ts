@@ -37,11 +37,6 @@ export function isShownGrade(g: string): g is ShownGrade {
   return (SHOWN_GRADES as readonly string[]).includes(g);
 }
 
-/** Calls published at or before this instant are visible to everyone (free tier sees calls 15 min late). */
-export function publicCutoff(now: Date): Date {
-  return new Date(now.getTime() - config.freeDelaySec * 1000);
-}
-
 class Acc {
   n = 0;
   wins = 0;
@@ -68,19 +63,18 @@ class Acc {
 }
 
 /**
- * Track-record stats over public, settled (WIN/LOSS, never VOID or pending) calls of a shown grade,
- * published at least `freeDelaySec` ago. Win rate uses every WIN/LOSS; ROI uses `pnl_usd` on $100 stakes,
+ * Track-record stats over public, settled (WIN/LOSS, never VOID or pending) calls of a shown grade.
+ * A settled call's window has always ended, so nothing here can leak a live call. Win rate uses every WIN/LOSS; ROI uses `pnl_usd` on $100 stakes,
  * only for calls that got a 10 s fill (the engine leaves pnl_usd null otherwise).
  */
-export function summarize(rows: readonly StatRow[], now = new Date()): Summary {
-  const cutoff = publicCutoff(now).getTime();
+export function summarize(rows: readonly StatRow[], _now = new Date()): Summary {
   const grade = { 'A+': new Acc(), A: new Acc(), B: new Acc() } as Record<ShownGrade, Acc>;
   const kind: Record<string, Acc> = { '5m': new Acc(), '15m': new Acc() };
   const model: Record<string, Acc> = {};
   const all = new Acc();
   for (const r of rows) {
     if (!r.public || (r.outcome !== 'WIN' && r.outcome !== 'LOSS')) continue;
-    if (!isShownGrade(r.grade) || r.publishedAt.getTime() > cutoff) continue;
+    if (!isShownGrade(r.grade)) continue;
     grade[r.grade].add(r);
     (kind[r.kind] ??= new Acc()).add(r);
     (model[r.modelVersion] ??= new Acc()).add(r);
