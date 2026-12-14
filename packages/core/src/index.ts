@@ -2,7 +2,7 @@ export * from './types';
 export * from './window';
 export { default as config } from './config';
 export type { Config, GradeRule } from './config';
-export { BarAggregator, resample, twap60 } from './bars';
+export { BarAggregator, HISTORY_1M_BARS, resample, twap60, withHistory1m } from './bars';
 export * as ta from './ta';
 export { buildContext } from './indicators/context';
 export type { Group, BookSnapshot, DerivSnapshot, FeatureContext } from './indicators/context';

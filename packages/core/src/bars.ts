@@ -125,3 +125,25 @@ export function twap60(bars1s: Bar[], atSec: number): number | null {
   }
   return n < 30 ? null : sum / n;
 }
+
+/** 1m bars the indicators expect (spec: ≥ 300). */
+export const HISTORY_1M_BARS = 300;
+
+/**
+ * The 1m series for the indicators: stored 1m bars (e.g. backfilled from exchange klines) under the
+ * 1m bars built from live 1s bars. Live minutes win on the same minute, except a first live minute
+ * the 1s buffer only saw part of (`live1sStartSec` falls inside it), where a stored full minute is
+ * better. Stored minutes that had not closed by `nowSec` are dropped (no lookahead). Keeps the newest
+ * 300 minutes, or every live minute if live alone has more. No history: `live1m` is returned as is.
+ */
+export function withHistory1m(history: readonly Bar[], live1m: Bar[], live1sStartSec: number | null, nowSec: number): Bar[] {
+  if (history.length === 0) return live1m;
+  const stored = new Map<number, Bar>();
+  for (const b of history) if (b.t + 60 <= nowSec) stored.set(b.t, b);
+  let live = live1m;
+  const first = live[0];
+  if (first && live1sStartSec !== null && live1sStartSec > first.t && stored.has(first.t)) live = live.slice(1);
+  for (const b of live) stored.delete(b.t);
+  const out = [...stored.values(), ...live].sort((a, b) => a.t - b.t);
+  return out.slice(-Math.max(HISTORY_1M_BARS, live.length));
+}

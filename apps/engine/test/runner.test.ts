@@ -76,6 +76,7 @@ function fakeRepo(opts: RepoOpts = {}) {
     insertBar1m: rec('insertBar1m', undefined),
     getKillSwitch: rec('getKillSwitch', opts.killSwitch ?? false),
     recentBars1s: rec('recentBars1s', []),
+    recentBars1m: rec('recentBars1m', []),
     calloutById: rec('calloutById', (id) => (opts.existing && opts.existing.id === id ? opts.existing : null)),
     calloutEvents: rec('calloutEvents', opts.existingEvents ?? []),
     setFeedHealth: rec('setFeedHealth', undefined),
@@ -553,6 +554,71 @@ describe('Runner', () => {
       for (const s of scans) expect(s).toMatchObject({ direction: 'UP' });
       expect(r.logs.filter((l) => /futures reference stale/.test(l))).toHaveLength(1);
       r.runner.stop();
+    });
+  });
+
+  describe('1m history from bars_1m (backfilled klines), so 1m indicators work right after a start', () => {
+    /** ema50Pos-only model: direction = side of the 50-minute EMA the price is on. */
+    const ema50Only = (kind: '5m' | '15m') => {
+      const s = V0_MODEL(kind);
+      return { ...s, bias: 0, weights: s.weights.map((_, i) => (s.featureNames[i] === 'ema50Pos' ? 5 : 0)) };
+    };
+    const NOW = OPEN + 30;
+    /** 5 h of stored 1m bars trending by `drift` $/s, ending at the minute before the 61 live seconds. */
+    function history(drift: number) {
+      const end = Math.floor((NOW - 61) / 60) * 60;
+      const s1 = makeBars({ n: 300 * 60, drift, buyShare: 0.5, seed: 3, t0: end - 300 * 60, sigma: 1 });
+      const rows: { t: number; o: number; h: number; l: number; c: number; buyVol: number; sellVol: number }[] = [];
+      for (let i = 0; i < s1.length; i += 60) {
+        const m = s1.slice(i, i + 60);
+        rows.push({
+          t: m[0]!.t, o: m[0]!.o, h: Math.max(...m.map((b) => b.h)), l: Math.min(...m.map((b) => b.l)), c: m.at(-1)!.c,
+          buyVol: m.reduce((a, b) => a + b.buyVol, 0), sellVol: m.reduce((a, b) => a + b.sellVol, 0),
+        });
+      }
+      return rows;
+    }
+    async function start(rows1m: ReturnType<typeof history>) {
+      const r = setup({ model: ema50Only });
+      const lastC = rows1m.at(-1)?.c ?? 100_000;
+      const live = makeBars({ n: 61, drift: 0, buyShare: 0.5, seed: 9, t0: NOW - 61, p0: lastC, sigma: 0.5 })
+        .map(({ t, o, h, l, c, buyVol, sellVol }) => ({ t, o, h, l, c, buyVol, sellVol }));
+      r.db.repo.recentBars1s = async () => live;
+      const asked: number[] = [];
+      r.db.repo.recentBars1m = async (since) => (asked.push(since), rows1m);
+      await r.runner.warmUp(NOW);
+      await r.runner.tick(NOW);
+      return { ...r, asked };
+    }
+    const lastScan = (r: Awaited<ReturnType<typeof start>>) => r.msgs.filter((m) => m.t === 'scan' && m.kind === '5m').at(-1);
+
+    it('loads the last 300+ stored minutes on warm-up and serves them in the snapshot', async () => {
+      const r = await start(history(0.3));
+      expect(r.asked).toEqual([NOW - 301 * 60]);
+      const snap = r.runner.snapshotState();
+      expect(snap.bars1m).toHaveLength(300);
+      expect(snap.bars1m.at(-1)!.t).toBe(Math.floor((NOW - 1) / 60) * 60);
+      r.runner.stop();
+    });
+
+    it('the 1m indicators read the stored trend a minute after a start', async () => {
+      const up = await start(history(0.5));
+      expect(lastScan(up)).toMatchObject({ direction: 'UP' });
+      up.runner.stop();
+      const down = await start(history(-0.5));
+      expect(lastScan(down)).toMatchObject({ direction: 'DOWN' });
+      down.runner.stop();
+    });
+
+    it('reloads the history on demand (after a backfill run), and survives a failing read', async () => {
+      const r = setup({ model: ema50Only, repo: { fail: ['recentBars1m'] } });
+      expect(await r.runner.loadHistory1m(NOW)).toBe(0);
+      expect(r.logs.some((l) => /1m history/.test(l))).toBe(true);
+      r.runner.stop();
+      const ok = setup();
+      ok.db.repo.recentBars1m = async () => history(0.1);
+      expect(await ok.runner.loadHistory1m(NOW)).toBe(300);
+      ok.runner.stop();
     });
   });
 

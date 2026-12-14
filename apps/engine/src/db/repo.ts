@@ -90,6 +90,11 @@ export async function prune1s(db: Db, beforeSec: number): Promise<void> {
   await db.delete(bars1s).where(lt(bars1s.t, beforeSec));
 }
 
+/** Deletes 1m bars with t < beforeSec. Price bars only: the call record is never pruned. */
+export async function prune1m(db: Db, beforeSec: number): Promise<void> {
+  await db.delete(bars1m).where(lt(bars1m.t, beforeSec));
+}
+
 export async function calloutsForDay(db: Db, day: string, opts: { publicOnly: boolean }): Promise<CalloutRow[]> {
   const start = new Date(`${day}T00:00:00.000Z`);
   const end = new Date(start.getTime() + 86400_000);

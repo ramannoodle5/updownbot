@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import process from 'node:process';
 import type { PublishedCall } from '@dexup/core';
+import { createBackfill, dbBackfillStore, recentBars1m, startBackfill } from './backfill.ts';
 import { Bus } from './bus.ts';
 import { createDb, type Db } from './db/client.ts';
 import * as repo from './db/repo.ts';
@@ -53,6 +54,7 @@ function bindRepo(db: Db): RunnerRepo {
     insertBar1m: (bar) => repo.insertBar1m(db, bar),
     getKillSwitch: () => repo.getKillSwitch(db),
     recentBars1s: (sinceSec) => repo.recentBars1s(db, sinceSec),
+    recentBars1m: (sinceSec) => recentBars1m(db, sinceSec),
     setFeedHealth: (lastSeen) => repo.setFeedHealth(db, lastSeen),
     setEngineHeartbeat: (hb) => repo.setEngineHeartbeat(db, hb),
     calloutById: (id) => repo.calloutById(db, id),
@@ -160,8 +162,18 @@ async function main(): Promise<void> {
     github: GITHUB_TOKEN && HASH_REPO ? githubClient({ token: GITHUB_TOKEN, repo: HASH_REPO }) : null,
   });
 
-  // bars_1s would otherwise grow ~86k rows a day; the runner only warms from the last 5 h.
-  const pruner = startPruner({ prune: (cutoffSec) => repo.prune1s(db, cutoffSec) });
+  // bars_1s would otherwise grow ~86k rows a day; the runner only warms from the last 5 h. bars_1m keeps 25 h.
+  const pruner = startPruner({
+    prune: (cutoffSec) => repo.prune1s(db, cutoffSec),
+    prune1m: (cutoffSec) => repo.prune1m(db, cutoffSec),
+  });
+  // Fills gaps in the last 25 h of bars_1m (chart history, 1m warm-up) from Binance futures klines,
+  // at start and hourly; the runner reloads its 1m history after a run that added bars.
+  const backfill = startBackfill(createBackfill({ store: dbBackfillStore(db) }), {
+    onDone: (r) => {
+      if (r.inserted > 0) void runner.loadHistory1m(Math.floor(Date.now() / 1000));
+    },
+  });
 
   const port = Number(process.env.HEALTH_PORT ?? 8081);
   const server = createServer((req, res) => {
@@ -209,6 +221,7 @@ async function main(): Promise<void> {
     resolver.stop();
     hashes.stop();
     pruner.stop();
+    backfill.stop();
     await gateway.close();
     hub.stop();
     books.stop();

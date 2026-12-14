@@ -2,7 +2,7 @@ import type { EventEmitter } from 'node:events';
 import {
   type Bar, type BookSnapshot, type DerivSnapshot, type EngineEvent, type Evaluation, type MarketKind,
   type MarketWindow, type ModelSpec, type PublishedCall, type Trade, type Venue, type WindowState,
-  BarAggregator, avgFill, buildContext, config, evaluate, initWindow, resample, stepWindow, twap60, windowFor, worthIt,
+  BarAggregator, HISTORY_1M_BARS, avgFill, buildContext, config, evaluate, initWindow, resample, stepWindow, twap60, windowFor, withHistory1m, worthIt,
 } from '@dexup/core';
 import { loadModel } from '@dexup/core/node';
 import type { BarRow, CalloutRow, EngineHeartbeat, insertHidden } from './db/repo.ts';
@@ -33,6 +33,8 @@ export interface RunnerRepo {
   insertBar1m(bar: BarRow): Promise<void>;
   getKillSwitch(): Promise<boolean>;
   recentBars1s(sinceSec: number): Promise<BarRow[]>;
+  /** Stored 1m bars (live minutes plus backfilled klines) with t >= sinceSec, oldest first. */
+  recentBars1m(sinceSec: number): Promise<BarRow[]>;
   /** The call already on record for a window (id = slug), e.g. published before a restart. */
   calloutById(id: string): Promise<CalloutRow | null>;
   /** Warnings and lock-in nudges already recorded for a call. */
@@ -153,6 +155,8 @@ export class Runner {
   private futStaleLogged = false;
   /** This tick's futures series (null → stale, use the mixed bars). */
   private futRef: Bar[] | null = null;
+  /** Stored closed 1m bars under the live 1m series (see loadHistory1m). */
+  private hist1m: Bar[] = [];
 
   private readonly onTrade = (t: Trade): void => {
     this.agg.add(t);
@@ -176,8 +180,12 @@ export class Runner {
     deps.bus.on('message', this.onBus);
   }
 
-  /** Loads the last MAX_BARS seconds of stored 1s bars so a restart doesn't blind the model. */
+  /**
+   * Loads the last MAX_BARS seconds of stored 1s bars, and the last 300 stored 1m bars, so a restart
+   * doesn't blind the model. Returns the number of 1s bars.
+   */
   async warmUp(nowSec: number): Promise<number> {
+    await this.loadHistory1m(nowSec);
     try {
       const rows = await this.deps.repo.recentBars1s(nowSec - MAX_BARS);
       const bars = rows.filter((r) => r.t < nowSec).sort((a, b) => a.t - b.t).map(fromRow);
@@ -186,6 +194,23 @@ export class Runner {
       return this.bars.length;
     } catch (err) {
       this.log(`warm-up failed: ${errMsg(err)}`);
+      return 0;
+    }
+  }
+
+  /**
+   * (Re)loads the stored closed 1m bars (bars_1m, which the backfill fills from Binance futures
+   * klines) under the live 1m series, so trend and momentum indicators work right after a start.
+   * Call after each backfill run. Returns the number of minutes loaded; a failed read keeps the old set.
+   */
+  async loadHistory1m(nowSec: number): Promise<number> {
+    try {
+      const rows = await this.deps.repo.recentBars1m(nowSec - (HISTORY_1M_BARS + 1) * 60);
+      this.hist1m = rows.filter((r) => r.t + 60 <= nowSec).sort((a, b) => a.t - b.t).map(fromRow);
+      this.log(`warm-up: ${this.hist1m.length} stored 1m bars`);
+      return this.hist1m.length;
+    } catch (err) {
+      this.log(`1m history load failed: ${errMsg(err)}`);
       return 0;
     }
   }
@@ -232,7 +257,10 @@ export class Runner {
       calls.push(...this.recentEnded(kind, s.state.window));
     }
     const last = this.bars.at(-1);
-    const bars1m = last ? resample(this.since(Math.floor(last.t / 60) * 60 - 299 * 60), 60).slice(-300) : [];
+    const recent = last ? this.since(Math.floor(last.t / 60) * 60 - 299 * 60) : [];
+    const bars1m = last
+      ? withHistory1m(this.hist1m, resample(recent, 60), recent[0]?.t ?? null, last.t + 1).slice(-HISTORY_1M_BARS)
+      : this.hist1m.slice(-HISTORY_1M_BARS);
     const healthy = this.lastHealthy ?? this.deps.health.healthy(this.nowMs());
     return { windows, calls, bars1s: this.bars.slice(-900), bars1m, healthy };
   }
@@ -346,7 +374,8 @@ export class Runner {
     let ev: Evaluation | null = null;
     if (ptb !== null && this.bars.length > 0) {
       const refClose = this.futRef?.at(-1)?.c;
-      const ctx = buildContext({ nowSec, window: w, priceToBeat: ptb, bars1s: this.bars, book: this.book, deriv: this.deriv, refClose });
+      const ctx = buildContext({ nowSec, window: w, priceToBeat: ptb, bars1s: this.bars, book: this.book, deriv: this.deriv, refClose, bars1mHistory: this.hist1m,
+      });
       ev = evaluate(ctx, spec);
     }
 

@@ -1,12 +1,13 @@
 import Link from 'next/link';
 import type { PublicCall } from '../lib/queries/public';
 import { cn } from '../lib/cn';
+import { EMPTY_RECORD } from '../lib/copy';
 import { marketLabel } from '../lib/format';
 
 /** A row of the latest settled calls as small chips linking to each call. */
 export function RecentCalls({ calls }: { calls: PublicCall[] }) {
   if (!calls.length) {
-    return <p className="text-sm text-muted">Settled calls will appear here, wins and losses alike.</p>;
+    return <p className="text-sm text-muted">{EMPTY_RECORD}</p>;
   }
   return (
     <ul className="flex flex-wrap gap-2">

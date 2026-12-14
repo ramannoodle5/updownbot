@@ -3,8 +3,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { eq, sql } from 'drizzle-orm';
 import { createDb, type Db } from '../src/db/client.ts';
 import {
-  calloutsForDay, getKillSwitch, insertCallout, insertDailyHash, lastDailyHash, pendingCallouts, planFor,
-  calloutById, calloutEventList, setEngineHeartbeat, setFeedHealth, dailyHashesWithoutUrl, deletePushSubscription, insertEvent, pushTargets, prune1s, recentBars1s, setDailyHashUrl, recentResults, resolveCallout, setEntryFill, upsertBars1s,
+  calloutsForDay, getKillSwitch, insertBar1m, insertCallout, insertDailyHash, lastDailyHash, pendingCallouts, planFor,
+  calloutById, calloutEventList, setEngineHeartbeat, setFeedHealth, dailyHashesWithoutUrl, deletePushSubscription, insertEvent, pushTargets, prune1m, prune1s, recentBars1s, setDailyHashUrl, recentResults, resolveCallout, setEntryFill, upsertBars1s,
 } from '../src/db/repo.ts';
 import { engineState, profiles, pushSubscriptions } from '../src/db/schema.ts';
 
@@ -222,5 +222,17 @@ describe.skipIf(!process.env.DATABASE_URL)('repo', () => {
     await upsertBars1s(db, [bar(10), bar(20), bar(30)]);
     await prune1s(db, 20);
     expect((await recentBars1s(db, 0)).map((b) => b.t)).toEqual([20, 30]);
+  });
+
+  it('prune1m deletes 1m bars older than the cutoff and nothing else', async () => {
+    await db.execute(sql`DELETE FROM bars_1m WHERE t < 1000`);
+    const bar = (t: number) => ({ t, o: t, h: t, l: t, c: t, buyVol: 1, sellVol: 2 });
+    for (const t of [60, 120, 180]) await insertBar1m(db, bar(t));
+    await insertCallout(db, call('kept', 100), true);
+    await prune1m(db, 120);
+    const left = await db.execute(sql`SELECT t FROM bars_1m WHERE t < 1000 ORDER BY t`);
+    expect([...left].map((r) => Number((r as { t: number }).t))).toEqual([120, 180]);
+    expect(await calloutById(db, 'kept')).not.toBeNull();
+    await db.execute(sql`DELETE FROM bars_1m WHERE t < 1000`);
   });
 });

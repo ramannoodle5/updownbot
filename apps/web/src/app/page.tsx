@@ -142,7 +142,10 @@ function Hero() {
 async function HeroLive() {
   await connection();
   const db = getDb();
-  const [bars, calls] = db ? await Promise.all([recentBars(db, 60), recentPublicCalls(db, 8)]) : [[], []];
+  const nowSec = Math.floor(Date.now() / 1000);
+  const [bars, calls] = db
+    ? await Promise.all([recentBars(db, nowSec).catch(() => []), recentPublicCalls(db, 8).catch(() => [])])
+    : [[], []];
   return (
     <>
       <HeroChart bars={bars} calls={calls} />

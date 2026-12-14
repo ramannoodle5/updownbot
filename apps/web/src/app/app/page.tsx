@@ -1,6 +1,7 @@
 import type { MarketKind } from '@dexup/core';
 import type { Metadata } from 'next';
 import { redirect } from 'next/navigation';
+import { connection } from 'next/server';
 import { Suspense } from 'react';
 import { Dashboard } from '../../components/dash/Dashboard';
 import { Card } from '../../components/ui/Card';
@@ -33,7 +34,7 @@ async function today(): Promise<TodayRow[]> {
   const db = getDb();
   if (!db) return [];
   try {
-    return await todayPublicResults(db);
+    return await todayPublicResults(db, new Date());
   } catch (err) {
     console.error('dashboard: today stats query failed', err);
     return [];
@@ -41,6 +42,8 @@ async function today(): Promise<TodayRow[]> {
 }
 
 async function AppGate({ searchParams }: { searchParams: SP }) {
+  // Request-time only: "today" reads the clock, which must never be baked into a prerender.
+  await connection();
   const sp = await searchParams;
   const kind: MarketKind = sp.m === '15m' ? '15m' : '5m';
   const viewer = await getViewer();

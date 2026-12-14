@@ -395,9 +395,15 @@ What to do:
    check status.polymarket.com.
 6. If you don't trust what's happening, flip the **kill switch** (section 3) and investigate calmly.
 
-Database size: the engine deletes 1-second bars older than 6 hours every hour by itself. 1-minute
-bars, callouts and results are kept for good. You can still check the size in Supabase
-(Database → Usage) now and then.
+Database size: every hour the engine deletes 1-second bars older than 6 hours and 1-minute bars
+older than 25 hours (the chart shows at most 24 hours). Callouts, their events and results, scalps,
+hidden signals and the daily fingerprints are the track record and are never deleted. You can still
+check the size in Supabase (Database → Usage) now and then.
+
+Price history: at start and then hourly the engine fills any gaps in the last 25 hours of 1-minute
+bars from Binance futures candles, so the chart and the model's 1-minute indicators have history
+right after a restart. If Binance refuses the server (`HTTP 451`/`403` in the `[backfill]` log) it
+uses Coinbase candles instead; those minutes show no buy/sell volume.
 
 ---
 

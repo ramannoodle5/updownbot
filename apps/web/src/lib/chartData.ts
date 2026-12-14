@@ -1,4 +1,5 @@
-import type { Bar, MarketKind } from '@dexup/core';
+import type { MarketKind } from '@dexup/core';
+import type { OHLCV } from './bars';
 import type { CallState, Outcome } from './live';
 import type { ResultSummary } from '../../../engine/src/bus.ts';
 
@@ -44,12 +45,12 @@ export function chartPalette(read: (cssVar: string) => string): ChartPalette {
 export interface Candle { time: number; open: number; high: number; low: number; close: number }
 export interface VolPoint { time: number; value: number }
 
-export function toCandles(bars: readonly Bar[]): Candle[] {
+export function toCandles(bars: readonly OHLCV[]): Candle[] {
   return bars.map((b) => ({ time: b.t, open: b.o, high: b.h, low: b.l, close: b.c }));
 }
 
 /** Buy volume as positive bars and sell volume as negative bars, on one zero line. */
-export function toVolume(bars: readonly Bar[]): { buy: VolPoint[]; sell: VolPoint[] } {
+export function toVolume(bars: readonly OHLCV[]): { buy: VolPoint[]; sell: VolPoint[] } {
   return {
     buy: bars.map((b) => ({ time: b.t, value: b.buyVol })),
     sell: bars.map((b) => ({ time: b.t, value: -b.sellVol })),
@@ -116,7 +117,7 @@ export function buildMarkers(
 }
 
 /** Markers within the loaded candles, [first bar, last bar + interval): others would snap to an edge. */
-export function markersInRange(markers: readonly CallMarker[], bars: readonly Bar[], intervalSec: number): CallMarker[] {
+export function markersInRange(markers: readonly CallMarker[], bars: readonly OHLCV[], intervalSec: number): CallMarker[] {
   const first = bars[0];
   const last = bars.at(-1);
   if (!first || !last) return [];
@@ -127,7 +128,7 @@ export function markersInRange(markers: readonly CallMarker[], bars: readonly Ba
  * Logical (bar index) position of a time on a chart of evenly spaced bars. Exact for a bar's own
  * time, interpolated between bars, extrapolated past either end (the window end is in the future).
  */
-export function logicalForTime(bars: readonly Bar[], t: number, intervalSec: number): number | null {
+export function logicalForTime(bars: readonly OHLCV[], t: number, intervalSec: number): number | null {
   const n = bars.length;
   if (n === 0) return null;
   const first = bars[0]!.t;

@@ -1,22 +1,23 @@
 'use client';
 
-import type { Bar, MarketKind, MarketWindow } from '@dexup/core';
+import type { MarketKind, MarketWindow } from '@dexup/core';
 import {
   CandlestickSeries, ColorType, createChart, createSeriesMarkers, CrosshairMode, HistogramSeries, LineStyle,
   type IChartApi, type IPriceLine, type ISeriesApi, type ISeriesMarkersPluginApi, type Time, type UTCTimestamp,
 } from 'lightweight-charts';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ResultSummary } from '../../../../engine/src/bus.ts';
+import { INTERVAL_SEC, type ChartInterval, type OHLCV } from '../../lib/bars';
 import { buildMarkers, CHART_COLORS, markersInRange, chartPalette, toCandles, toVolume, withAlpha, type ChartPalette } from '../../lib/chartData';
 import { cn } from '../../lib/cn';
 import type { CallState } from '../../lib/live';
 import { WindowLines } from './windowLines';
 
-export type ChartInterval = '1m' | '15s';
+export type { ChartInterval } from '../../lib/bars';
 
 export interface LiveChartProps {
   kind: MarketKind;
-  bars: Bar[];
+  bars: OHLCV[];
   interval: ChartInterval;
   window: MarketWindow | null;
   priceToBeat: number | null;
@@ -42,6 +43,10 @@ const ts = (t: number) => t as UTCTimestamp;
 const hhmm = (t: number, seconds: boolean) =>
   new Date(t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', ...(seconds ? { second: '2-digit' } : {}) });
 
+const INTERVAL_LABEL: Record<ChartInterval, string> = {
+  '1s': '1-second', '15s': '15-second', '1m': '1-minute', '5m': '5-minute', '15m': '15-minute', '1h': '1-hour',
+};
+
 export function priceToBeatTitle(est: boolean): string {
   return est ? 'price to beat (est.)' : 'price to beat';
 }
@@ -54,7 +59,7 @@ export function LiveChart({ kind, bars, interval, window, priceToBeat, priceToBe
   const el = useRef<HTMLDivElement>(null);
   const api = useRef<Api | null>(null);
   const [palette, setPalette] = useState<ChartPalette>(CHART_COLORS);
-  const intervalSec = interval === '15s' ? 15 : 60;
+  const intervalSec = INTERVAL_SEC[interval];
   const markers = useMemo(
     () => markersInRange(buildMarkers(calls, results, intervalSec, kind, palette), bars, intervalSec),
     [calls, results, intervalSec, kind, palette, bars],
@@ -128,7 +133,7 @@ export function LiveChart({ kind, bars, interval, window, priceToBeat, priceToBe
       a.buy.setData(v.buy.map((p) => ({ ...p, time: ts(p.time) })));
       a.sell.setData(v.sell.map((p) => ({ ...p, time: ts(p.time) })));
       if (!d || d.interval !== interval) {
-        a.chart.applyOptions({ timeScale: { secondsVisible: interval === '15s' } });
+        a.chart.applyOptions({ timeScale: { secondsVisible: intervalSec < 60 } });
         a.chart.timeScale().scrollToRealTime();
       }
     }
@@ -164,7 +169,7 @@ export function LiveChart({ kind, bars, interval, window, priceToBeat, priceToBe
       data-markers={markers.map((m) => m.text).join('|')}
       data-price-to-beat={priceToBeat === null ? '' : `${priceToBeat}${priceToBeatEst ? ' est' : ''}`}
       role="img"
-      aria-label={`Live Bitcoin ${interval === '15s' ? '15-second' : '1-minute'} chart with callout markers`}
+      aria-label={`Live Bitcoin ${INTERVAL_LABEL[interval]} chart with callout markers`}
       className={cn('relative h-full w-full', className)}
     />
   );

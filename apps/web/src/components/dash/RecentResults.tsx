@@ -1,4 +1,5 @@
 import type { MarketKind } from '@dexup/core';
+import { EMPTY_RECORD } from '../../lib/copy';
 import type { ResultSummary } from '../../../../engine/src/bus.ts';
 
 const ICON = { WIN: '✅', LOSS: '❌', VOID: '➖' } as const;
@@ -10,7 +11,7 @@ export function RecentResults({ results, kind }: { results: ResultSummary[]; kin
     <div>
       <p className="text-xs font-medium uppercase tracking-wider text-muted">Recent</p>
       {last.length === 0 ? (
-        <p className="mt-2 text-sm text-muted">No settled calls yet.</p>
+        <p className="mt-2 text-sm text-muted">{EMPTY_RECORD}</p>
       ) : (
         <ul aria-label="Recent results" className="mt-2 flex flex-wrap gap-1 text-base leading-none">
           {last.map((r) => (

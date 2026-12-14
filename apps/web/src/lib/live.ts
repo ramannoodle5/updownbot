@@ -189,6 +189,8 @@ export interface LiveView {
   window: MarketWindow | null;
   priceToBeat: number | null;
   priceToBeatEst: boolean;
+  /** The gateway's last 900 1s bars (live candles of every interval are folded from these). */
+  bars1s: Bar[];
   bars1m: Bar[];
   bars15s: Bar[];
   /** The call for this market's current window, if the socket may see it. */
@@ -211,6 +213,7 @@ export function selectLive(s: LiveState, kind: MarketKind): LiveView {
     window: w?.window ?? null,
     priceToBeat: w?.priceToBeat ?? null,
     priceToBeatEst: w?.priceToBeatEst ?? false,
+    bars1s: s.bars1s,
     bars1m: s.bars1m,
     bars15s: s.bars15s,
     activeCall,

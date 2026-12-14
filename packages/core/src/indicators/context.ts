@@ -1,4 +1,4 @@
-import { resample } from '../bars';
+import { resample, withHistory1m } from '../bars';
 import type { Bar, MarketWindow } from '../types';
 
 export type Group = 'flow' | 'trend' | 'momentum' | 'vol';
@@ -45,14 +45,21 @@ export function buildContext(args: {
   book: BookSnapshot | null;
   deriv: DerivSnapshot | null;
   refClose?: number;
+  /**
+   * Stored closed 1m bars (bars_1m, backfilled from Binance futures klines) so the 1m indicators are
+   * not blind for hours after a restart. Minutes built from bars1s override them; see withHistory1m.
+   */
+  bars1mHistory?: readonly Bar[];
 }): FeatureContext {
   // No lookahead: only bars that closed before nowSec may be seen.
   const n = args.bars1s.length;
   const bars1s = n && args.bars1s[n - 1]!.t >= args.nowSec ? args.bars1s.filter((b) => b.t < args.nowSec) : args.bars1s;
+  const { bars1mHistory, ...rest } = args;
+  const live1m = resample(bars1s, 60);
   return {
-    ...args,
+    ...rest,
     bars1s,
     bars15s: resample(bars1s, 15),
-    bars1m: resample(bars1s, 60),
+    bars1m: bars1mHistory?.length ? withHistory1m(bars1mHistory, live1m, bars1s[0]?.t ?? null, args.nowSec) : live1m,
   };
 }

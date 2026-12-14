@@ -1,4 +1,5 @@
-import type { Bar, MarketWindow } from '@dexup/core';
+import type { MarketWindow } from '@dexup/core';
+import type { OHLCV } from '../../lib/bars';
 import type {
   IChartApiBase, IPrimitivePaneRenderer, IPrimitivePaneView, ISeriesPrimitive, Logical, PrimitivePaneViewZOrder,
   SeriesAttachedParameter, Time,
@@ -18,7 +19,7 @@ export class WindowLines implements ISeriesPrimitive<Time> {
   private chart: IChartApiBase<Time> | null = null;
   private requestUpdate: (() => void) | null = null;
   private window: MarketWindow | null = null;
-  private bars: readonly Bar[] = [];
+  private bars: readonly OHLCV[] = [];
   private intervalSec = 60;
   private xs: Xs = { start: null, end: null };
 
@@ -29,7 +30,7 @@ export class WindowLines implements ISeriesPrimitive<Time> {
     renderer: (): IPrimitivePaneRenderer => ({ draw: (t) => this.draw(t) }),
   };
 
-  set(window: MarketWindow | null, bars: readonly Bar[], intervalSec: number): void {
+  set(window: MarketWindow | null, bars: readonly OHLCV[], intervalSec: number): void {
     this.window = window;
     this.bars = bars;
     this.intervalSec = intervalSec;

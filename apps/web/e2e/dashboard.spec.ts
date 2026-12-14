@@ -137,6 +137,20 @@ test('on a phone the chart stacks above the panel and nothing overflows', async 
   expect(overflow).toBeLessThanOrEqual(0);
 });
 
+test('every interval draws real candles from the socket, and the choice survives a reload', async ({ page }) => {
+  await open(page);
+  const group = page.getByRole('group', { name: 'Candle size' });
+  await expect(group.getByRole('button')).toHaveText(['1s', '15s', '1m', '5m', '15m', '1h']);
+  await expect(group.getByRole('button', { name: '1m' })).toHaveAttribute('aria-pressed', 'true');
+  for (const [name, label] of [['1s', '1-second'], ['15m', '15-minute'], ['1h', '1-hour']] as const) {
+    await group.getByRole('button', { name, exact: true }).click();
+    await expect(page.getByRole('img', { name: `Live Bitcoin ${label} chart with callout markers` })).toBeVisible();
+  }
+  await page.reload();
+  await expect(page.getByTestId('live-status')).toHaveText('live');
+  await expect(group.getByRole('button', { name: '1h' })).toHaveAttribute('aria-pressed', 'true');
+});
+
 // Screenshots for review: SHOTS=1 npx playwright test dashboard (written to <repo>/screenshots, gitignored).
 test('screenshots', async ({ browser }) => {
   test.skip(!process.env.SHOTS, 'set SHOTS=1 to take screenshots');

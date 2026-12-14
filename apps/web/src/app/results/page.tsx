@@ -1,3 +1,4 @@
+import { EMPTY_RECORD } from '../../lib/copy';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { connection } from 'next/server';
@@ -91,7 +92,7 @@ async function Results({ searchParams }: { searchParams: SP }) {
           </a>
         </div>
         <Filters sp={sp} models={models} />
-        <CallsTable rows={list.rows} />
+        <CallsTable rows={list.rows} filtered={Object.values(filters).some((v) => v !== undefined)} />
         <Pagination sp={sp} page={page} pages={pages} total={list.total} />
       </section>
 
@@ -173,9 +174,9 @@ function Outcome({ c }: { c: PublicCall }) {
   return <span className="text-muted">Pending</span>;
 }
 
-function CallsTable({ rows }: { rows: PublicCall[] }) {
+function CallsTable({ rows, filtered }: { rows: PublicCall[]; filtered: boolean }) {
   if (!rows.length) {
-    return <Card className="mt-4 border-dashed p-6 text-sm text-muted">No calls match these filters yet.</Card>;
+    return <Card className="mt-4 border-dashed p-6 text-sm text-muted">{filtered ? 'No calls match these filters yet.' : EMPTY_RECORD}</Card>;
   }
   const th = 'px-3 py-3 text-left text-xs font-medium uppercase tracking-wider text-muted whitespace-nowrap';
   const td = 'px-3 py-3 whitespace-nowrap';
