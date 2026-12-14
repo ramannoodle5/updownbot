@@ -1,0 +1,15 @@
+{
+  "_source": "docs example (https://docs.polymarket.com/market-data/realtime-data.md#twap-prices, API tab step 4)",
+  "v": 1,
+  "channel": "price.crypto.twap",
+  "seq": 3,
+  "ts": 1788886177000,
+  "payload": {
+    "symbol": "btcusd",
+    "source": "chainlink",
+    "timestamp": 1788886177000,
+    "window_seconds": 60,
+    "value": 78803.7152610941,
+    "full_accuracy_value": "78803.715261094101516288"
+  }
+}

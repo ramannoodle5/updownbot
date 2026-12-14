@@ -1,5 +1,7 @@
 import WebSocket from 'ws';
 
+const frame = (msg: object | string): string => (typeof msg === 'string' ? msg : JSON.stringify(msg));
+
 /**
  * What a handler made of one frame:
  * - `data`: live market data. Only this re-arms the idle timer and counts toward a stable connection.
@@ -12,9 +14,12 @@ export type FrameResult = 'data' | 'control' | 'bad' | 'reconnect';
 export interface SocketSpec {
   name: string;
   url: string;
-  /** Sent on every open, so a reconnect resubscribes. */
-  subscribe?: object[];
-  ping?: { everyMs: number; msg: object };
+  /** Sent on every open, so a reconnect resubscribes. A function is re-evaluated on each open. */
+  subscribe?: object[] | (() => object[]);
+  /** An object is sent as JSON; a string is sent as a raw text frame (e.g. Polymarket's `PING`). */
+  ping?: { everyMs: number; msg: object | string };
+  /** Non-JSON text frames that are heartbeat replies (e.g. `PONG`): counted as control, not bad. */
+  controlText?: string[];
   onMessage(msg: unknown): FrameResult;
 }
 
@@ -76,6 +81,14 @@ export class ReconnectingSocket {
     this.ws = null;
   }
 
+  /** Writes to the socket if it is open (objects as JSON, strings raw). Returns false otherwise. */
+  send(msg: object | string): boolean {
+    const ws = this.ws;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    ws.send(frame(msg));
+    return true;
+  }
+
   private clearTimers(): void {
     if (this.idleTimer) clearTimeout(this.idleTimer);
     if (this.pingTimer) clearInterval(this.pingTimer);
@@ -99,16 +112,19 @@ export class ReconnectingSocket {
     ws.on('open', () => {
       openedAt = Date.now();
       this.hooks.log(`${this.spec.name}: open`);
-      for (const s of this.spec.subscribe ?? []) ws.send(JSON.stringify(s));
+      const sub = this.spec.subscribe;
+      for (const s of (typeof sub === 'function' ? sub() : sub) ?? []) ws.send(frame(s));
       const ping = this.spec.ping;
-      if (ping) this.pingTimer = setInterval(() => ws.send(JSON.stringify(ping.msg)), ping.everyMs);
+      if (ping) this.pingTimer = setInterval(() => ws.send(frame(ping.msg)), ping.everyMs);
       this.armIdle(ws);
     });
 
     ws.on('message', (raw) => {
+      const text = raw.toString();
+      if (this.spec.controlText?.includes(text)) return;
       let msg: unknown;
       try {
-        msg = JSON.parse(raw.toString());
+        msg = JSON.parse(text);
       } catch {
         this.hooks.onBadFrame();
         return;

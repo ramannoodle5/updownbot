@@ -83,4 +83,38 @@ describe('ReconnectingSocket (local ws server)', () => {
     sock.start();
     await until(() => conns.length >= 2);
   });
+
+  it('sends a string ping as a raw text frame and treats listed text replies as control', async () => {
+    let bad = 0;
+    const seen: unknown[] = [];
+    wss.on('connection', (ws) => ws.on('message', (d) => d.toString() === 'PING' && ws.send('PONG')));
+    sock = new ReconnectingSocket(
+      { name: 't', url, ping: { everyMs: 20, msg: 'PING' }, controlText: ['PONG'], onMessage: (m) => (seen.push(m), 'data') },
+      { ...hooks, onBadFrame: () => void bad++ },
+      { backoffMinMs: 20 },
+    );
+    sock.start();
+    await until(() => conns.length === 1 && conns[0]!.received.filter((r) => r === 'PING').length >= 3);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(bad).toBe(0);
+    expect(seen).toEqual([]); // PONG never reaches the handler
+  });
+
+  it('re-evaluates a subscribe function on every open and send() writes to the open socket', async () => {
+    let n = 0;
+    sock = new ReconnectingSocket(
+      { name: 't', url, subscribe: () => [{ sub: ++n }], onMessage: () => 'data' },
+      hooks,
+      { backoffMinMs: 20 },
+    );
+    expect(sock.send({ early: true })).toBe(false); // not connected yet
+    sock.start();
+    await until(() => conns.length === 1 && conns[0]!.received.length === 1);
+    expect(sock.send({ op: 'more' })).toBe(true);
+    expect(sock.send('TEXT')).toBe(true);
+    await until(() => conns[0]!.received.length === 3);
+    conns[0]!.ws.close();
+    await until(() => conns.length === 2 && conns[1]!.received.length === 1);
+    expect(conns.map((c) => c.received)).toEqual([['{"sub":1}', '{"op":"more"}', 'TEXT'], ['{"sub":2}']]);
+  });
 });

@@ -1,0 +1,6 @@
+{
+  "body": {
+    "message": "Price topics moved to PolyBolt (wss://ws-live-v2.polymarket.com/ws), please visit https://docs.polymarket.com/migrate/rtds-to-polybolt to learn more"
+  },
+  "statusCode": 400
+}
