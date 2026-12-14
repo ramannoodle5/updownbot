@@ -8,3 +8,5 @@ export { buildContext } from './indicators/context';
 export type { Group, BookSnapshot, DerivSnapshot, FeatureContext } from './indicators/context';
 export { INDICATORS } from './indicators/registry';
 export type { Indicator } from './indicators/registry';
+export { FEATURE_NAMES, computeVotes, buildFeatures, V0_MODEL, predictUp, loadModel } from './model';
+export type { ModelSpec } from './model';
