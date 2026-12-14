@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { FEATURE_NAMES, V0_MODEL, buildFeatures, computeVotes, loadModel, predictUp } from '../src/model';
+import { FEATURE_NAMES, V0_MODEL, buildFeatures, computeVotes, parseModelSpec, predictUp } from '../src/model';
+import { loadModel } from '../src/node';
 import type { ModelSpec } from '../src/model';
 import { buildContext } from '../src/indicators/context';
 import { windowFor } from '../src/window';
-import { makeBars, scenario } from './fixtures';
+import { contextFor, makeBars, scenario } from './fixtures';
 
 const feats = (ctx = scenario(1, 11)) => buildFeatures(ctx, computeVotes(ctx));
 
@@ -73,5 +74,84 @@ describe('model', () => {
     expect(f[FEATURE_NAMES.indexOf('liqImb')]).toBeCloseTo(0.5, 10);
     expect(f[FEATURE_NAMES.indexOf('fundingExt')]).toBeLessThan(-0.9);
     expect(f[FEATURE_NAMES.indexOf('oiPx')]).toBeGreaterThan(0.9);
+  });
+
+  const F = (name: string, f: number[]) => f[FEATURE_NAMES.indexOf(name)]!;
+  const ramp = (n: number, drift: number) => contextFor(makeBars({ n, drift, buyShare: 0.5, seed: 1, sigma: 0 }), null);
+  const featsOf = (ctx: ReturnType<typeof ramp>) => buildFeatures(ctx, computeVotes(ctx));
+
+  it('distZ clamps to +-6', () => {
+    const ctx = ramp(3600, 0.1);
+    expect(F('distZ', featsOf({ ...ctx, priceToBeat: ctx.priceToBeat - 1e6 }))).toBe(6);
+    expect(F('distZ', featsOf({ ...ctx, priceToBeat: ctx.priceToBeat + 1e6 }))).toBe(-6);
+  });
+
+  it('distZ is 0 when atr1m is 0 or NaN', () => {
+    const flat = contextFor(makeBars({ n: 3600, drift: 0, sigma: 0, buyShare: 0.5, seed: 1 }), null);
+    expect(F('distZ', featsOf({ ...flat, priceToBeat: flat.priceToBeat - 50 }))).toBe(0);
+    expect(F('ao', featsOf(flat))).toBe(0);
+    const short = ramp(600, 0.1); // 10 1m bars -> atr14 NaN
+    const f = featsOf({ ...short, priceToBeat: short.priceToBeat - 50 });
+    expect(F('distZ', f)).toBe(0);
+    expect(F('ao', f)).toBe(0);
+    expect(f.every(Number.isFinite)).toBe(true);
+  });
+
+  it('oiPx follows price direction and is 0 with <6 1m bars', () => {
+    const deriv = { oi: [100, 101], funding: 0, liqBuyUsd60s: 0, liqSellUsd60s: 0 };
+    const up = ramp(3600, 0.5);
+    const dn = ramp(3600, -0.5);
+    expect(F('oiPx', featsOf({ ...up, deriv }))).toBeCloseTo(Math.tanh(0.01 / 0.002), 10);
+    expect(F('oiPx', featsOf({ ...dn, deriv }))).toBeCloseTo(-Math.tanh(0.01 / 0.002), 10);
+    expect(F('oiPx', featsOf({ ...ramp(300, 0.5), deriv }))).toBe(0);
+  });
+
+  it('tsi, ao, atrRegime value checks on linear ramps', () => {
+    // constant per-bar momentum => tsi = 100 => 100/50 clamped to 1
+    const up = featsOf(ramp(7200, 0.5));
+    const dn = featsOf(ramp(7200, -0.5));
+    expect(F('tsi', up)).toBe(1);
+    expect(F('tsi', dn)).toBe(-1);
+    // ramp slope s per 1m bar: ao = 14.5 s, ATR = s => tanh(14.5)
+    expect(F('ao', up)).toBeCloseTo(Math.tanh(14.5), 8);
+    expect(F('ao', dn)).toBeCloseTo(-Math.tanh(14.5), 8);
+    // constant ATR => ratio 1 => 0
+    expect(F('atrRegime', up)).toBeCloseTo(0, 8);
+    // volatility step up at the end => strongly positive
+    const lo = makeBars({ n: 7200, drift: 0.1, sigma: 0, buyShare: 0.5, seed: 1 });
+    const e = lo[lo.length - 1]!;
+    const hi = makeBars({ n: 1800, drift: 0.5, sigma: 0, buyShare: 0.5, seed: 2, t0: e.t + 1, p0: e.c });
+    expect(F('atrRegime', featsOf(contextFor([...lo, ...hi], null)))).toBeGreaterThan(0.5);
+  });
+
+  it('isotonic clamps below x[0] and above x[last]', () => {
+    const base = V0_MODEL('5m');
+    const mk = (bias: number, x: number[]): ModelSpec => ({ ...base, weights: base.weights.map(() => 0), bias, calib: { x, y: [0.1, 0.5, 0.8] } });
+    const f = feats();
+    expect(predictUp(mk(-3, [0.2, 0.5, 0.9]), f)).toBe(0.1); // raw 0.047 < 0.2
+    expect(predictUp(mk(5, [0, 0.5, 0.9]), f)).toBe(0.8); // raw 0.993 > 0.9
+  });
+
+  it('predictUp throws on feature/weights length mismatch', () => {
+    expect(() => predictUp(V0_MODEL('5m'), feats().slice(1))).toThrow(/length/);
+  });
+
+  describe('parseModelSpec', () => {
+    const good = () => JSON.parse(JSON.stringify(V0_MODEL('15m')));
+    it('accepts a valid spec', () => {
+      expect(parseModelSpec(good())).toEqual(V0_MODEL('15m'));
+      expect(parseModelSpec({ ...good(), calib: { x: [0, 1], y: [0, 1] } }).calib).toEqual({ x: [0, 1], y: [0, 1] });
+    });
+    it('rejects bad input', () => {
+      expect(() => parseModelSpec(null)).toThrow(/invalid model spec/);
+      expect(() => parseModelSpec({ ...good(), weights: [1, 2] })).toThrow(/weights length/);
+      expect(() => parseModelSpec({ ...good(), weights: good().weights.map((_: number, i: number) => (i ? 0 : NaN)) })).toThrow(/finite/);
+      expect(() => parseModelSpec({ ...good(), bias: null })).toThrow(/bias/);
+      expect(() => parseModelSpec({ ...good(), bias: Infinity })).toThrow(/bias/);
+      expect(() => parseModelSpec({ ...good(), featureNames: [...FEATURE_NAMES].reverse() })).toThrow(/featureNames/);
+      expect(() => parseModelSpec({ ...good(), calib: { x: [0, 1], y: [0] } })).toThrow(/calib/);
+      expect(() => parseModelSpec({ ...good(), calib: { x: [0, 0.5, 0.5], y: [0, 1, 1] } })).toThrow(/strictly increasing/);
+      expect(() => parseModelSpec({ ...good(), calib: { x: [0, NaN], y: [0, 1] } })).toThrow(/calib/);
+    });
   });
 });

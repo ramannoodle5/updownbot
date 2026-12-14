@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { INDICATORS } from './indicators/registry';
 import type { FeatureContext, Group } from './indicators/context';
 import { atr, ao, sma, smaValid, tsi } from './ta';
@@ -65,9 +64,9 @@ export function buildFeatures(ctx: FeatureContext, votes: Record<string, number>
 
   const atrSeries = atr(b1, 14);
   const atr1m = last(atrSeries);
-  f.ao = clamp(Math.tanh(last(ao(b1)) / atr1m));
+  f.ao = Number.isFinite(atr1m) && atr1m > 0 ? clamp(Math.tanh(last(ao(b1)) / atr1m)) : 0;
   const base = last(smaValid(atrSeries, 100));
-  f.atrRegime = clamp(atr1m / base - 1);
+  f.atrRegime = Number.isFinite(atr1m) && base > 0 ? clamp(atr1m / base - 1) : 0;
   f.fundingExt = d ? clamp(-Math.tanh(d.funding / 0.0005)) : 0;
 
   const timeLeftSec = ctx.window.end - ctx.nowSec;
@@ -124,15 +123,18 @@ export function predictUp(spec: ModelSpec, features: number[]): number {
   return spec.calib ? isotonic(spec.calib, raw) : raw;
 }
 
-function validate(kind: MarketKind, s: unknown): ModelSpec {
+/** Validates an untrusted model JSON object; throws a clear error when invalid. */
+export function parseModelSpec(json: unknown): ModelSpec {
   const bad = (why: string): never => {
-    throw new Error(`invalid model file ${kind}.json: ${why}`);
+    throw new Error(`invalid model spec: ${why}`);
   };
-  if (typeof s !== 'object' || s === null) return bad('not an object');
-  const o = s as Record<string, unknown>;
+  if (typeof json !== 'object' || json === null) return bad('not an object');
+  const o = json as Record<string, unknown>;
   if (typeof o.version !== 'string') bad('version must be a string');
+  if (o.kind !== '5m' && o.kind !== '15m') bad('kind must be "5m" or "15m"');
   if (!Array.isArray(o.featureNames) || !o.featureNames.every((k) => typeof k === 'string')) bad('featureNames must be a string array');
   const names = o.featureNames as string[];
+  if (names.length !== FEATURE_NAMES.length || names.some((k, i) => k !== FEATURE_NAMES[i])) bad('featureNames do not match FEATURE_NAMES');
   if (!Array.isArray(o.weights) || o.weights.length !== names.length) bad('weights length must equal featureNames length');
   const w = o.weights as unknown[];
   if (!w.every((v) => typeof v === 'number' && Number.isFinite(v))) bad('weights must be finite numbers');
@@ -142,18 +144,9 @@ function validate(kind: MarketKind, s: unknown): ModelSpec {
     const c = o.calib as { x?: unknown; y?: unknown };
     const ok = (a: unknown): a is number[] => Array.isArray(a) && a.every((v) => typeof v === 'number' && Number.isFinite(v));
     if (!ok(c.x) || !ok(c.y) || c.x.length !== c.y.length || c.x.length === 0) bad('calib needs equal-length finite x and y arrays');
-    calib = { x: c.x as number[], y: c.y as number[] };
+    const x = c.x as number[];
+    if (x.some((v, i) => i > 0 && v <= x[i - 1]!)) bad('calib.x must be strictly increasing');
+    calib = { x, y: c.y as number[] };
   }
-  return { version: o.version as string, kind, featureNames: names, weights: w as number[], bias: o.bias as number, calib };
-}
-
-export function loadModel(kind: MarketKind): ModelSpec {
-  let text: string;
-  try {
-    text = readFileSync(new URL(`./models/${kind}.json`, import.meta.url), 'utf8');
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return V0_MODEL(kind);
-    throw e;
-  }
-  return validate(kind, JSON.parse(text));
+  return { version: o.version as string, kind: o.kind as MarketKind, featureNames: names, weights: w as number[], bias: o.bias as number, calib };
 }
