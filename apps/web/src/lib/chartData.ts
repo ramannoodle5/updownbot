@@ -57,11 +57,8 @@ export function toVolume(bars: readonly OHLCV[]): { buy: VolPoint[]; sell: VolPo
   };
 }
 
-/** Grade letter, plus ✅/❌ once the call has settled. */
-export function markerText(grade: string, outcome: Outcome | null): string {
-  if (outcome === 'WIN') return `${grade} ✅`;
-  if (outcome === 'LOSS') return `${grade} ❌`;
-  if (outcome === 'VOID') return `${grade} void`;
+/** The marker label: the grade letter alone. The result is shown by the marker colour, never emoji. */
+export function markerText(grade: string): string {
   return grade;
 }
 
@@ -76,7 +73,8 @@ export interface CallMarker {
 
 /**
  * One marker per call of this market at its publish time (snapped to the candle that holds it):
- * ▲ below the bar for UP, ▼ above the bar for DOWN. Calls the socket sent win over result rows
+ * ▲ below the bar for UP, ▼ above the bar for DOWN. Colour is the result: win in the accent (up)
+ * colour, loss in the down colour, pending or void muted. Calls the socket sent win over result rows
  * for the same id; an outcome from either is shown.
  */
 export function buildMarkers(
@@ -84,7 +82,7 @@ export function buildMarkers(
   results: readonly ResultSummary[],
   intervalSec: number,
   kind: MarketKind,
-  colors: Pick<ChartPalette, 'up' | 'down'> = CHART_COLORS,
+  colors: Pick<ChartPalette, 'up' | 'down' | 'muted'> = CHART_COLORS,
 ): CallMarker[] {
   const byId = new Map<string, { publishedSec: number; direction: 'UP' | 'DOWN'; grade: string; outcome: Outcome | null }>();
   for (const r of results) {
@@ -109,8 +107,8 @@ export function buildMarkers(
         time: Math.floor(m.publishedSec / intervalSec) * intervalSec,
         position: up ? 'belowBar' : 'aboveBar',
         shape: up ? 'arrowUp' : 'arrowDown',
-        color: up ? colors.up : colors.down,
-        text: markerText(m.grade, m.outcome),
+        color: m.outcome === 'WIN' ? colors.up : m.outcome === 'LOSS' ? colors.down : colors.muted,
+        text: markerText(m.grade),
       } satisfies CallMarker;
     })
     .sort((a, b) => a.time - b.time || a.id.localeCompare(b.id));

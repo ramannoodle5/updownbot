@@ -26,7 +26,7 @@ export function callSentence(c: Pick<PublishedCall, 'direction' | 'priceToBeat' 
   return `Bitcoin finishes ${sideWords(c.direction)} ${usdPrice(c.priceToBeat)} at ${localTime(c.window.end, timeZone)}`;
 }
 
-/** "Won", "Lost", "Void (refunded)". */
+/** "Won", "Lost", "Void (paid 50¢ a share)". */
 export function outcomeWord(o: Outcome): string {
-  return o === 'WIN' ? 'Won' : o === 'LOSS' ? 'Lost' : 'Void (refunded)';
+  return o === 'WIN' ? 'Won' : o === 'LOSS' ? 'Lost' : 'Void (paid 50¢ a share)';
 }

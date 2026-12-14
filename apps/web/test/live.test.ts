@@ -1,6 +1,7 @@
 import { resample, type Bar, type MarketWindow, type PublishedCall } from '@dexup/core';
 import { describe, expect, it } from 'vitest';
 import type { ResultSummary, ServerMessage } from '../../engine/src/bus.ts';
+import { outcomeWord } from '../src/lib/callCopy';
 import { buildMarkers, CHART_COLORS, markersInRange, chartPalette, logicalForTime, markerText, toCandles, toVolume, withAlpha } from '../src/lib/chartData';
 import { DEFAULT_LIVE_URL, liveUrl } from '../src/lib/liveUrl';
 import { backoffMs, initialLive, reduceLive, selectLive, type LiveState } from '../src/lib/live';
@@ -260,11 +261,24 @@ describe('chart data', () => {
     expect(v.sell).toEqual([{ time: T0, value: -2 }]);
   });
 
-  it('marker text gets ✅/❌ after settlement', () => {
-    expect(markerText('A+', null)).toBe('A+');
-    expect(markerText('A', 'WIN')).toBe('A ✅');
-    expect(markerText('B', 'LOSS')).toBe('B ❌');
-    expect(markerText('B', 'VOID')).toBe('B void');
+  it('a VOID pays 50¢ a share, it is not a refund', () => {
+    expect(outcomeWord('VOID')).toBe('Void (paid 50¢ a share)');
+  });
+
+  it('marker text is the grade letter alone, settled or not (the result is the colour)', () => {
+    expect(markerText('A+')).toBe('A+');
+    expect(markerText('B')).toBe('B');
+  });
+
+  it('marker colour shows the result: win accent/up, loss down, pending and void muted', () => {
+    const w = win('5m', T0);
+    const colors = { up: '#aaa', down: '#bbb', muted: '#ccc' };
+    const color = (outcome: 'WIN' | 'LOSS' | 'VOID' | null) =>
+      buildMarkers([{ call: call(w, { publishedSec: T0 + 5 }), public: true, outcome }], [], 60, '5m', colors)[0]!;
+    expect(color('WIN')).toMatchObject({ color: '#aaa', text: 'A+', shape: 'arrowUp' });
+    expect(color('LOSS')).toMatchObject({ color: '#bbb', text: 'A+', shape: 'arrowUp' });
+    expect(color(null).color).toBe('#ccc');
+    expect(color('VOID').color).toBe('#ccc');
   });
 
   it('builds one ▲/▼ marker per call at its publish time, snapped to the candle', () => {
@@ -277,11 +291,11 @@ describe('chart data', () => {
       '5m',
     );
     expect(markers).toEqual([
-      { id: w5.slug, time: T0 + 60, position: 'belowBar', shape: 'arrowUp', color: '#A78BFA', text: 'A+ ✅' },
+      { id: w5.slug, time: T0 + 60, position: 'belowBar', shape: 'arrowUp', color: CHART_COLORS.up, text: 'A+' },
     ]);
     const all = buildMarkers([], [summary(old, 'LOSS')], 15, '15m');
     expect(all).toEqual([
-      { id: old.slug, time: old.start + 30, position: 'aboveBar', shape: 'arrowDown', color: '#F43F5E', text: 'B ❌' },
+      { id: old.slug, time: old.start + 30, position: 'aboveBar', shape: 'arrowDown', color: CHART_COLORS.down, text: 'B' },
     ]);
   });
 

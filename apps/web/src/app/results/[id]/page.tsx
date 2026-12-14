@@ -84,7 +84,7 @@ async function CallDetail({ params }: Props) {
           <GradeBadge grade={call.grade} size="lg" />
         </div>
         <Badge tone={win ? 'accent' : call.outcome === 'LOSS' ? 'down' : 'neutral'} className="inline-flex items-center gap-1.5 px-3 py-1 text-sm">
-          {call.outcome === 'WIN' ? <><Icon name="check" />Won</> : call.outcome === 'LOSS' ? <><Icon name="x" />Lost</> : call.outcome === 'VOID' ? 'Void (refunded)' : 'Waiting for result'}
+          {call.outcome === 'WIN' ? <><Icon name="check" />Won</> : call.outcome === 'LOSS' ? <><Icon name="x" />Lost</> : call.outcome === 'VOID' ? 'Void (paid 50¢ a share)' : 'Waiting for result'}
         </Badge>
       </div>
       <p className="mt-4 text-sm text-muted">Posted {utc(call.publishedAt)} · window {utc(call.windowStart * 1000).slice(11)}–{utc(call.windowEnd * 1000).slice(11)}</p>
