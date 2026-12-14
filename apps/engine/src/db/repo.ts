@@ -118,6 +118,10 @@ export interface EngineHeartbeat {
   /** Feeds healthy and kill switch off: callouts can be published. */
   healthy: boolean;
   publicMode: boolean;
+  /** Local clock minus exchange time, incl. network latency (ms), as the bar clock measures it. */
+  clockOffsetMs?: number;
+  /** Share of trades dropped as late over the last 10 s. */
+  lateRatio?: number;
 }
 
 async function setEngineState(db: Db, key: string, value: unknown): Promise<void> {

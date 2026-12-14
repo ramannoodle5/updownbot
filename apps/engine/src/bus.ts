@@ -13,6 +13,8 @@ export type LiveMessage =
   | {
       t: 'scan'; kind: MarketKind; agree: number; total: number; direction: Direction; grade: Grade;
       askUp: number | null; askDown: number | null;
+      /** The context is not yet like training (warm-up gate): no call can be published. */
+      warming?: boolean;
     }
   /** `public` is false in paper mode (PUBLIC_MODE != 'true'): admins only. */
   | { t: 'callout'; call: PublishedCall; public: boolean }

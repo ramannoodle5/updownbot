@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import {
-  type Bar, type Level, type MarketKind, type MarketWindow, type ModelSpec, type PublishedCall, type Trade, type Venue, V0_MODEL, twap60,
+  type Bar, type Level, type MarketKind, type MarketWindow, type ModelSpec, type PublishedCall, type Trade, type Venue, ExchangeClock, V0_MODEL, twap60,
 } from '@dexup/core';
 import { describe, expect, it } from 'vitest';
 import { makeBars } from '../../../packages/core/test/fixtures.ts';
@@ -109,6 +109,8 @@ function setup(opts: {
   bid?: number;
   healthy?: boolean;
   model?: (kind: MarketKind) => ModelSpec;
+  clock?: ExchangeClock;
+  nowMs?: () => number;
 } = {}) {
   const hub = new EventEmitter<FeedHubEvents>();
   const bus = new Bus();
@@ -138,7 +140,9 @@ function setup(opts: {
     publicMode: opts.publicMode ?? false,
     model: opts.model ?? ((kind) => V0_MODEL(kind)),
     schedule: (fn, ms) => void scheduled.push({ fn, ms }),
-    nowMs: () => clockSec * 1000,
+    nowMs: opts.nowMs ?? (() => clockSec * 1000),
+    // Trades arrive in the second they happened (no clock offset) and ticks land on the second.
+    clock: opts.clock ?? new ExchangeClock({ graceMs: 0 }),
     log: (m) => void logs.push(m),
     hooks: {
       onCallout: (call, ctx) => void onCallout.push([call, ctx.tokenId]),
@@ -332,9 +336,9 @@ describe('Runner', () => {
     await r.play(flat(1200), OPEN, OPEN + 12);
     expect(r.db.of('setFeedHealth')).toEqual([[LAST_SEEN], [LAST_SEEN], [LAST_SEEN]]); // OPEN, +5, +10
     expect(r.db.of('setEngineHeartbeat')).toEqual([
-      [{ at: OPEN * 1000, healthy: true, publicMode: true }],
-      [{ at: (OPEN + 5) * 1000, healthy: true, publicMode: true }],
-      [{ at: (OPEN + 10) * 1000, healthy: true, publicMode: true }],
+      [{ at: OPEN * 1000, healthy: true, publicMode: true, clockOffsetMs: 0, lateRatio: 0 }],
+      [{ at: (OPEN + 5) * 1000, healthy: true, publicMode: true, clockOffsetMs: 0, lateRatio: 0 }],
+      [{ at: (OPEN + 10) * 1000, healthy: true, publicMode: true, clockOffsetMs: 0, lateRatio: 0 }],
     ]);
     r.runner.stop();
 
@@ -342,7 +346,7 @@ describe('Runner', () => {
     for (const o of [{ killSwitch: true }, { healthy: false }]) {
       const k = setup(o);
       await k.play(flat(1200), OPEN, OPEN);
-      expect(k.db.of('setEngineHeartbeat')).toEqual([[{ at: OPEN * 1000, healthy: false, publicMode: false }]]);
+      expect(k.db.of('setEngineHeartbeat')).toEqual([[{ at: OPEN * 1000, healthy: false, publicMode: false, clockOffsetMs: 0, lateRatio: 0 }]]);
       k.runner.stop();
     }
 
@@ -633,5 +637,96 @@ describe('Runner', () => {
     expect(w).toMatchObject({ priceToBeatEst: true });
     expect(w?.t === 'window' && w.priceToBeat).toBeCloseTo(twap60(flat(600, T0), T0 + 600)!, 9);
     r.runner.stop();
+  });
+});
+
+describe('Runner on exchange time (P0: a PC clock 1.6 s ahead dropped every trade)', () => {
+  const E0 = OPEN - 90;
+  const E1 = OPEN + 30;
+  type Ev = { local: number; trade?: Trade; tick?: number };
+
+  /**
+   * The real loop: trades (exchange time tsMs) reach the PC `latency(venue)` ms later on a local
+   * clock `offsetMs` ahead; the engine ticks at local second + 250 ms. Production clock (750 ms grace).
+   */
+  async function live(offsetMs: number, latency: (venue: Venue, sec: number) => number = () => 50) {
+    let localMs = 0;
+    const r = setup({ clock: new ExchangeClock(), nowMs: () => localMs });
+    const windowAt: number[] = [];
+    r.bus.on('message', (m) => void (m.t === 'window' && m.window.kind === '5m' && m.window.start === OPEN && windowAt.push(localMs)));
+    const evs: Ev[] = [];
+    let id = 0;
+    for (let t = E0; t < E1; t++) {
+      for (const [venue, ms] of [['binance-fut', 100], ['coinbase', 400], ['binance-fut', 800]] as const) {
+        const tsMs = t * 1000 + ms;
+        evs.push({ local: tsMs + offsetMs + latency(venue, t), trade: { venue, id: String(id++), tsMs, price: 100_000 + t - E0, size: 1, side: 'buy' } });
+      }
+    }
+    const first = Math.ceil((E0 * 1000 + offsetMs) / 1000);
+    for (let L = first; L * 1000 + 250 < E1 * 1000 + offsetMs; L++) evs.push({ local: L * 1000 + 250, tick: L });
+    evs.sort((a, b) => a.local - b.local || (a.tick === undefined ? -1 : 1));
+    for (const e of evs) {
+      localMs = e.local;
+      if (e.trade) r.hub.emit('trade', e.trade);
+      else await r.runner.tick(e.tick!);
+    }
+    await r.runner.flush();
+    return { ...r, windowAt };
+  }
+
+  for (const offset of [1600, -1600, 0]) {
+    it(`aggregates every trade with the local clock ${offset} ms off, and steps windows on exchange time`, async () => {
+      const r = await live(offset);
+      const bars = r.runner.snapshotState().bars1s;
+      expect(bars[0]!.t).toBe(E0);
+      expect(bars.length).toBeGreaterThan(110);
+      expect(bars.filter((b) => b.trades !== 3)).toEqual([]);
+      expect(bars.every((b, i) => b.c === 100_000 + i)).toBe(true);
+      expect(r.logs.filter((l) => /late/.test(l))).toEqual([]);
+      // The OPEN window starts once exchange time (− grace) reaches OPEN, whatever the local clock says.
+      expect(r.windowAt).toHaveLength(1);
+      expect(r.windowAt[0]! - offset).toBeGreaterThanOrEqual(OPEN * 1000 + 750);
+      expect(r.windowAt[0]! - offset).toBeLessThan(OPEN * 1000 + 750 + 1000 + 50);
+      const hb = r.db.of('setEngineHeartbeat').at(-1)![0] as { clockOffsetMs: number; lateRatio: number; healthy: boolean };
+      expect(hb).toMatchObject({ clockOffsetMs: offset + 50, lateRatio: 0, healthy: true });
+      r.runner.stop();
+    });
+  }
+
+  it('a primary venue whose trades all arrive late marks the feeds UNHEALTHY, loudly, until they are on time again', async () => {
+    // Coinbase 3 s behind for 30 s (its trades miss their open second), on time otherwise.
+    const r = await live(1600, (v, t) => (v === 'coinbase' && t >= OPEN - 60 && t < OPEN - 30 ? 3000 : 50));
+    const late = r.logs.filter((l) => /late/.test(l));
+    expect(late[0]).toMatch(/^dropping late trades: clock offset ~1650 ms \(\d+% late in 10 s\)$/);
+    expect(late.at(-1)).toBe('late trades stopped');
+    expect(r.msgs.filter((m) => m.t === 'health')).toEqual([
+      { t: 'health', healthy: true }, { t: 'health', healthy: false }, { t: 'health', healthy: true },
+    ]);
+    const ratios = r.db.of('setEngineHeartbeat').map(([hb]) => (hb as { lateRatio: number }).lateRatio);
+    expect(Math.max(...ratios)).toBeGreaterThan(0.2);
+    r.runner.stop();
+  });
+});
+
+describe('Runner warm-up gate (seen live: a call at p = 0.98 minutes after a cold start)', () => {
+  it('a cold start only scans, flagged warming, until the context is like training; the same data warmed from the database calls', async () => {
+    const all = strongUptrend();
+    const cold = setup({ publicMode: true });
+    await cold.play(all.filter((b) => b.t >= OPEN - 600), OPEN, OPEN + 240);
+    expect(cold.callouts()).toEqual([]);
+    const scans = cold.msgs.filter((m): m is Extract<LiveMessage, { t: 'scan' }> => m.t === 'scan');
+    expect(scans.length).toBeGreaterThan(200);
+    expect(scans.every((s) => s.warming === true)).toBe(true);
+    expect(cold.logs.find((l) => l.startsWith('warming up'))).toMatch(/^warming up, no calls yet: 1s bars 600\/900, .*1m bars 10\/60/);
+    cold.runner.stop();
+
+    const warm = setup({ publicMode: true });
+    const rows = all.filter((b) => b.t < OPEN - 600).map(({ t, o, h, l, c, buyVol, sellVol }) => ({ t, o, h, l, c, buyVol, sellVol }));
+    warm.db.repo.recentBars1s = async () => rows;
+    await warm.runner.warmUp(OPEN - 600);
+    await warm.play(all.filter((b) => b.t >= OPEN - 600), OPEN, OPEN + 240, warm.fiveMinCalled);
+    expect(warm.fiveMinCalled()).toBe(true);
+    expect(warm.msgs.some((m) => m.t === 'scan' && m.warming)).toBe(false);
+    warm.runner.stop();
   });
 });
