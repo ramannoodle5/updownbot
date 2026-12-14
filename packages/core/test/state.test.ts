@@ -1,0 +1,202 @@
+import { describe, expect, it } from 'vitest';
+import type { Evaluation } from '../src/evaluate';
+import { initWindow, stepWindow } from '../src/state';
+import type { EngineEvent, TickInput, WindowState } from '../src/state';
+import { windowFor } from '../src/window';
+
+const w5 = windowFor('5m', 1_800_000_000);
+const w15 = windowFor('15m', 1_800_000_000);
+
+function ev(over: Partial<Evaluation> = {}): Evaluation {
+  return {
+    pUp: 0.72, direction: 'UP', p: 0.72, agree: 0.8, total: 31, grade: 'A',
+    reasons: ['r1'], votes: { rsi: 1 }, ...over,
+  };
+}
+function tick(nowSec: number, over: Partial<TickInput> = {}): TickInput {
+  return {
+    nowSec, feedsHealthy: true, priceToBeat: 100, eval: ev(),
+    askUp: 0.5, askDown: 0.5, bidCalled: null, ...over,
+  };
+}
+const MV = 'v0';
+function run(s: WindowState, inp: TickInput) {
+  return stepWindow(s, inp, MV);
+}
+function callOf(r: { events: EngineEvent[] }) {
+  const e = r.events.find((x) => x.type === 'CALLOUT');
+  if (!e || e.type !== 'CALLOUT') throw new Error('no CALLOUT');
+  return e.call;
+}
+const types = (r: { events: { type: string }[] }) => r.events.map((e) => e.type);
+
+describe('stepWindow', () => {
+  it('waits 5s after open', () => {
+    const r = run(initWindow(w5), tick(w5.start + 4));
+    expect(r.events).toEqual([]);
+    expect(r.state.phase).toBe('WAITING');
+  });
+
+  it('does not scan without priceToBeat, but NO_CALL still fires at cutoff', () => {
+    let s = initWindow(w5);
+    let r = run(s, tick(w5.start + 10, { priceToBeat: null }));
+    expect(r.events).toEqual([]);
+    expect(r.state.phase).toBe('WAITING');
+    r = run(r.state, tick(w5.end - 59, { priceToBeat: null }));
+    expect(types(r)).toEqual(['NO_CALL']);
+  });
+
+  it('publishes first qualifying tick and only once', () => {
+    const r1 = run(initWindow(w5), tick(w5.start + 6));
+    expect(types(r1)).toEqual(['CALLOUT']);
+    const call = callOf(r1);
+    expect(call.id).toBe(w5.slug);
+    expect(call.askAtPublish).toBe(0.5);
+    expect(call.priceToBeat).toBe(100);
+    expect(call.modelVersion).toBe(MV);
+    expect(call.edge).toBeGreaterThan(0.04);
+    expect(r1.state.phase).toBe('CALLED');
+    const r2 = run(r1.state, tick(w5.start + 7));
+    expect(r2.events).toEqual([]);
+  });
+
+  it('uses askDown for a DOWN call', () => {
+    const r = run(
+      initWindow(w5),
+      tick(w5.start + 6, { eval: ev({ pUp: 0.28, direction: 'DOWN', p: 0.72 }), askUp: 0.9, askDown: 0.45 }),
+    );
+    const call = callOf(r);
+    expect(call.direction).toBe('DOWN');
+    expect(call.askAtPublish).toBe(0.45);
+  });
+
+  it('no ask means no call', () => {
+    const r = run(initWindow(w5), tick(w5.start + 6, { askUp: null }));
+    expect(r.events).toEqual([]);
+    expect(r.state.phase).toBe('SCANNING');
+  });
+
+  it('stale feeds block call', () => {
+    const r = run(initWindow(w5), tick(w5.start + 6, { feedsHealthy: false }));
+    expect(r.events).toEqual([]);
+    expect(r.state.phase).toBe('SCANNING');
+  });
+
+  it('respects cutoff and emits NO_CALL once', () => {
+    let r = run(initWindow(w5), tick(w5.start + 10, { eval: ev({ grade: 'C', p: 0.55 }) }));
+    r = run(r.state, tick(w5.end - 60)); // exactly at cutoff is still allowed
+    expect(types(r)).toEqual(['CALLOUT']);
+    let s = initWindow(w5);
+    s = run(s, tick(w5.start + 10, { askUp: null })).state;
+    const a = run(s, tick(w5.end - 59));
+    expect(types(a)).toEqual(['NO_CALL']);
+    const b = run(a.state, tick(w5.end - 58));
+    expect(b.events).toEqual([]);
+  });
+
+  it('15m cutoff is 180s', () => {
+    const s = run(initWindow(w15), tick(w15.start + 10, { askUp: null })).state;
+    expect(types(run(s, tick(w15.end - 179)))).toEqual(['NO_CALL']);
+  });
+
+  it('thin edge gives HIDDEN(edge) rate-limited to one per 30s', () => {
+    let r = run(initWindow(w5), tick(w5.start + 10, { askUp: 0.7 }));
+    expect(r.events).toHaveLength(1);
+    expect(r.events[0]).toMatchObject({ type: 'HIDDEN', reason: 'edge' });
+    r = run(r.state, tick(w5.start + 20, { askUp: 0.7 }));
+    expect(r.events).toEqual([]);
+    r = run(r.state, tick(w5.start + 39, { askUp: 0.7 }));
+    expect(r.events).toEqual([]);
+    r = run(r.state, tick(w5.start + 40, { askUp: 0.7 }));
+    expect(types(r)).toEqual(['HIDDEN']);
+  });
+
+  it('grade C/D gives HIDDEN(grade); null ask with good grade gives none', () => {
+    const r = run(initWindow(w5), tick(w5.start + 10, { eval: ev({ grade: 'C', p: 0.55 }) }));
+    expect(r.events[0]).toMatchObject({ type: 'HIDDEN', reason: 'grade' });
+    const r2 = run(initWindow(w5), tick(w5.start + 10, { askUp: null }));
+    expect(r2.events).toEqual([]);
+  });
+
+  it('no HIDDEN when feeds are stale or eval is null', () => {
+    const a = run(initWindow(w5), tick(w5.start + 10, { feedsHealthy: false, eval: ev({ grade: 'D' }) }));
+    expect(a.events).toEqual([]);
+    const b = run(initWindow(w5), tick(w5.start + 10, { eval: null }));
+    expect(b.events).toEqual([]);
+  });
+
+  it('warning once when p drops to 0.44 after the call, never on the publish tick', () => {
+    const r1 = run(initWindow(w5), tick(w5.start + 6));
+    expect(types(r1)).toEqual(['CALLOUT']);
+    const low = ev({ pUp: 0.44 });
+    const r2 = run(r1.state, tick(w5.start + 7, { eval: low }));
+    expect(r2.events).toEqual([{ type: 'WARNING', callId: w5.slug, p: 0.44 }]);
+    const r3 = run(r2.state, tick(w5.start + 8, { eval: low }));
+    expect(r3.events).toEqual([]);
+  });
+
+  it('warning uses 1 - pUp for DOWN calls and not at 0.5', () => {
+    const down = ev({ pUp: 0.28, direction: 'DOWN', p: 0.72 });
+    const r1 = run(initWindow(w5), tick(w5.start + 6, { eval: down }));
+    const r2 = run(r1.state, tick(w5.start + 7, { eval: ev({ pUp: 0.5, direction: 'UP', p: 0.5 }) }));
+    expect(r2.events).toEqual([]); // P(DOWN) = 0.5, not below
+    const r3 = run(r2.state, tick(w5.start + 8, { eval: ev({ pUp: 0.6 }) }));
+    expect(r3.events[0]).toMatchObject({ type: 'WARNING' });
+  });
+
+  it('no warning with null eval', () => {
+    const r1 = run(initWindow(w5), tick(w5.start + 6));
+    const r2 = run(r1.state, tick(w5.start + 7, { eval: null }));
+    expect(r2.events).toEqual([]);
+  });
+
+  it('lock-in once at bid 0.91', () => {
+    const r1 = run(initWindow(w5), tick(w5.start + 6, { bidCalled: 0.95 }));
+    expect(types(r1)).toEqual(['CALLOUT']); // not on publish tick
+    const r2 = run(r1.state, tick(w5.start + 7, { bidCalled: 0.89 }));
+    expect(r2.events).toEqual([]);
+    const r3 = run(r2.state, tick(w5.start + 8, { bidCalled: 0.91 }));
+    expect(r3.events).toEqual([{ type: 'LOCK_IN', callId: w5.slug, bid: 0.91 }]);
+    const r4 = run(r3.state, tick(w5.start + 9, { bidCalled: 0.95 }));
+    expect(r4.events).toEqual([]);
+  });
+
+  it('never flips', () => {
+    const r1 = run(initWindow(w5), tick(w5.start + 6));
+    const strongDown = ev({ pUp: 0.2, direction: 'DOWN', p: 0.8, grade: 'A+' });
+    const r2 = run(r1.state, tick(w5.start + 7, { eval: strongDown, askDown: 0.4 }));
+    expect(r2.events.some((e) => e.type === 'CALLOUT')).toBe(false);
+    expect(r2.state.call?.direction).toBe('UP');
+  });
+
+  it('CLOSED at end, once; NO_CALL first if no call; then nothing', () => {
+    const r1 = run(initWindow(w5), tick(w5.start + 10, { askUp: null }));
+    const r2 = run(r1.state, tick(w5.end));
+    expect(types(r2)).toEqual(['NO_CALL', 'CLOSED']);
+    expect(r2.state.phase).toBe('CLOSED');
+    expect(run(r2.state, tick(w5.end + 1)).events).toEqual([]);
+  });
+
+  it('CLOSED does not repeat NO_CALL if already emitted, and none after a call', () => {
+    const a = run(initWindow(w5), tick(w5.start + 10, { askUp: null }));
+    const b = run(a.state, tick(w5.end - 59, { askUp: null }));
+    expect(types(run(b.state, tick(w5.end)))).toEqual(['CLOSED']);
+    const c = run(initWindow(w5), tick(w5.start + 6));
+    expect(types(run(c.state, tick(w5.end)))).toEqual(['CLOSED']);
+  });
+
+  it('CLOSED from WAITING with a missed window', () => {
+    expect(types(run(initWindow(w5), tick(w5.end + 5, { priceToBeat: null })))).toEqual(['NO_CALL', 'CLOSED']);
+  });
+
+  it('does not mutate input state', () => {
+    const s = initWindow(w5);
+    const snap = JSON.stringify(s);
+    run(s, tick(w5.start + 6));
+    expect(JSON.stringify(s)).toBe(snap);
+    const called = run(s, tick(w5.start + 6)).state;
+    const snap2 = JSON.stringify(called);
+    run(called, tick(w5.start + 7, { eval: ev({ pUp: 0.4 }), bidCalled: 0.95 }));
+    expect(JSON.stringify(called)).toBe(snap2);
+  });
+});

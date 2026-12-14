@@ -1,0 +1,161 @@
+import config from './config';
+import type { Direction, Evaluation, Grade } from './evaluate';
+import { worthIt } from './market';
+import type { MarketWindow } from './types';
+
+export interface TickInput {
+  nowSec: number;
+  feedsHealthy: boolean;
+  priceToBeat: number | null;
+  eval: Evaluation | null;
+  askUp: number | null;
+  askDown: number | null;
+  /** Best bid of the called side (supplied by the caller). */
+  bidCalled: number | null;
+}
+
+export type WindowPhase = 'WAITING' | 'SCANNING' | 'CALLED' | 'CLOSED';
+
+export interface PublishedCall {
+  id: string;
+  window: MarketWindow;
+  publishedSec: number;
+  direction: Direction;
+  grade: Grade;
+  p: number;
+  agree: number;
+  reasons: string[];
+  askAtPublish: number;
+  maxPrice: number;
+  edge: number;
+  priceToBeat: number;
+  modelVersion: string;
+  votes: Record<string, number>;
+}
+
+export interface WindowState {
+  window: MarketWindow;
+  phase: WindowPhase;
+  call: PublishedCall | null;
+  warned: boolean;
+  lockedIn: boolean;
+  lastHiddenSec: number | null;
+  noCall: boolean;
+}
+
+export type EngineEvent =
+  | { type: 'CALLOUT'; call: PublishedCall }
+  | { type: 'HIDDEN'; window: MarketWindow; eval: Evaluation; reason: 'grade' | 'edge' }
+  | { type: 'WARNING'; callId: string; p: number }
+  | { type: 'LOCK_IN'; callId: string; bid: number }
+  | { type: 'NO_CALL'; window: MarketWindow }
+  | { type: 'CLOSED'; window: MarketWindow };
+
+const HIDDEN_EVERY_SEC = 30;
+
+export function initWindow(window: MarketWindow): WindowState {
+  return { window, phase: 'WAITING', call: null, warned: false, lockedIn: false, lastHiddenSec: null, noCall: false };
+}
+
+export function stepWindow(
+  s: WindowState,
+  inp: TickInput,
+  modelVersion: string,
+): { state: WindowState; events: EngineEvent[] } {
+  if (s.phase === 'CLOSED') return { state: { ...s }, events: [] };
+
+  const w = s.window;
+  const now = inp.nowSec;
+  const events: EngineEvent[] = [];
+  const state: WindowState = { ...s };
+
+  if (now >= w.end) {
+    if (!state.call && !state.noCall) {
+      state.noCall = true;
+      events.push({ type: 'NO_CALL', window: w });
+    }
+    state.phase = 'CLOSED';
+    events.push({ type: 'CLOSED', window: w });
+    return { state, events };
+  }
+
+  if (s.phase === 'CALLED') {
+    // Only ticks after the publish tick reach here.
+    const call = s.call!;
+    if (!state.warned && inp.eval) {
+      const pCalled = call.direction === 'UP' ? inp.eval.pUp : 1 - inp.eval.pUp;
+      if (pCalled < config.warnBelowP) {
+        state.warned = true;
+        events.push({ type: 'WARNING', callId: call.id, p: pCalled });
+      }
+    }
+    if (!state.lockedIn && inp.bidCalled !== null && inp.bidCalled >= config.lockInBid) {
+      state.lockedIn = true;
+      events.push({ type: 'LOCK_IN', callId: call.id, bid: inp.bidCalled });
+    }
+    return { state, events };
+  }
+
+  if (state.phase === 'WAITING' && now >= w.start + config.earliestSec && inp.priceToBeat !== null) {
+    state.phase = 'SCANNING';
+  }
+
+  const lastCallableSec = w.end - config.cutoffSec[w.kind];
+  if (now > lastCallableSec) {
+    if (!state.noCall) {
+      state.noCall = true;
+      events.push({ type: 'NO_CALL', window: w });
+    }
+    return { state, events };
+  }
+
+  if (state.phase !== 'SCANNING' || !inp.feedsHealthy || !inp.eval) return { state, events };
+
+  const ev = inp.eval;
+  const gradeOk = ev.grade === 'A+' || ev.grade === 'A' || ev.grade === 'B';
+  if (!gradeOk) {
+    emitHidden(state, events, ev, 'grade', now);
+    return { state, events };
+  }
+  const ask = ev.direction === 'UP' ? inp.askUp : inp.askDown;
+  if (ask === null) return { state, events };
+
+  const wi = worthIt(ev.p, ask);
+  if (!wi.pass) {
+    emitHidden(state, events, ev, 'edge', now);
+    return { state, events };
+  }
+
+  const call: PublishedCall = {
+    id: w.slug,
+    window: w,
+    publishedSec: now,
+    direction: ev.direction,
+    grade: ev.grade,
+    p: ev.p,
+    agree: ev.agree,
+    reasons: [...ev.reasons],
+    askAtPublish: ask,
+    maxPrice: wi.maxPrice,
+    edge: wi.edge,
+    priceToBeat: inp.priceToBeat!,
+    modelVersion,
+    votes: { ...ev.votes },
+  };
+  state.call = call;
+  state.phase = 'CALLED';
+  events.push({ type: 'CALLOUT', call });
+  return { state, events };
+}
+
+function emitHidden(
+  state: WindowState,
+  events: EngineEvent[],
+  ev: Evaluation,
+  reason: 'grade' | 'edge',
+  now: number,
+): void {
+  if (state.lastHiddenSec !== null && now - state.lastHiddenSec < HIDDEN_EVERY_SEC) return;
+  state.lastHiddenSec = now;
+  events.push({ type: 'HIDDEN', window: state.window, eval: ev, reason });
+}

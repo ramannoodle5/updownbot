@@ -14,3 +14,11 @@ export { evaluate, gradeOf } from './evaluate';
 export type { Grade, Direction, Evaluation } from './evaluate';
 export { takerFee, worthIt, avgFill } from './market';
 export type { Level } from './market';
+export { initWindow, stepWindow } from './state';
+export type {
+  TickInput,
+  WindowPhase,
+  WindowState,
+  PublishedCall,
+  EngineEvent,
+} from './state';
