@@ -46,9 +46,35 @@ describe('download', () => {
   });
 
   it('rejects a checksum mismatch and leaves no file behind', async () => {
-    await expect(downloadDay('futures', '2026-12-12', dir, stubFetch('0'.repeat(64), []))).rejects.toThrow(/checksum/i);
+    const calls: string[] = [];
+    await expect(downloadDay('futures', '2026-12-12', dir, stubFetch('0'.repeat(64), calls), { retryDelayMs: 1 })).rejects.toThrow(/checksum/i);
+    expect(calls).toHaveLength(8); // a mismatch may be a truncated transfer: retried 3 times
     expect(existsSync(join(dir, 'futures', 'BTCUSDT-aggTrades-2026-12-12.zip'))).toBe(false);
     expect(existsSync(join(dir, 'futures', 'BTCUSDT-aggTrades-2026-12-12.zip.part'))).toBe(false);
+  });
+
+  it('retries failed requests up to 3 times, with a timeout signal on every fetch', async () => {
+    const calls: string[] = [];
+    const signals: unknown[] = [];
+    let zipTries = 0;
+    const f = (async (url: string | URL | Request, init?: RequestInit) => {
+      calls.push(String(url));
+      signals.push(init?.signal);
+      if (String(url).endsWith('.CHECKSUM')) return new Response(`${sha}  x.zip\n`);
+      if (++zipTries < 3) return zipTries === 1 ? new Response('busy', { status: 503 }) : Promise.reject(new Error('socket hang up'));
+      return new Response(bytes);
+    }) as typeof fetch;
+    expect(await downloadDay('futures', '2026-12-12', dir, f, { retryDelayMs: 1 })).toBe('downloaded');
+    expect(zipTries).toBe(3);
+    expect(signals.every((s) => s instanceof AbortSignal)).toBe(true);
+
+    let n = 0;
+    const down = (async () => {
+      n++;
+      return new Response('busy', { status: 503 });
+    }) as typeof fetch;
+    await expect(downloadDay('spot', '2026-12-12', dir, down, { retryDelayMs: 1 })).rejects.toThrow(/503/);
+    expect(n).toBe(4); // first try + 3 retries
   });
 
   it('skips files already present without fetching', async () => {

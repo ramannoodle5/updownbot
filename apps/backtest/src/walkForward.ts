@@ -1,14 +1,30 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { FEATURE_NAMES, type MarketKind, type ModelSpec, parseModelSpec, predictUp } from '@dexup/core';
-import { fitIsotonic } from './calibrate';
+import { FEATURE_NAMES, type MarketKind, type ModelSpec, parseModelSpec, predictRaw, predictUp } from '@dexup/core';
+import { CALIB_OPTIONS, fitIsotonic } from './calibrate';
 import { type Dataset, dateOf } from './dataset';
-import { type EdgeSimResult, edgeSim } from './edgeSim';
+import { type EdgeSimResult, edgeSim, mergeEdge } from './edgeSim';
 import type { PmDeps } from './polymarket';
 import { renderReport } from './report';
 import { type TrainOptions, trainLogistic } from './train';
 
-export type FoldUnit = 'month' | 'day';
+export type FoldUnit = 'month' | 'week' | 'day';
+
+/** Monday (UTC) of the ISO week containing `date`. */
+const weekOf = (date: string): string => {
+  const t = Date.parse(`${date}T00:00:00Z`);
+  const dow = (new Date(t).getUTCDay() + 6) % 7;
+  return new Date(t - dow * 86_400_000).toISOString().slice(0, 10);
+};
+
+/**
+ * True when [from, to] (YYYY-MM-DD, inclusive) overlaps the model's recorded training range. A
+ * model without a recorded range (v0) never overlaps.
+ */
+export function overlapsTraining(spec: { trainFrom?: string; trainTo?: string }, from: string, to: string): boolean {
+  if (!spec.trainFrom || !spec.trainTo) return false;
+  return from <= spec.trainTo && to >= spec.trainFrom;
+}
 
 export interface Period {
   key: string;
@@ -23,11 +39,11 @@ export interface Fold {
   testDates: string[];
 }
 
-/** Consecutive dates grouped into months or days, in order. */
+/** Consecutive dates grouped into months, ISO weeks (keyed by their Monday) or days, in order. */
 export function periodsOf(dates: string[], unit: FoldUnit): Period[] {
   const out: Period[] = [];
   for (const d of [...dates].sort()) {
-    const key = unit === 'month' ? d.slice(0, 7) : d;
+    const key = unit === 'month' ? d.slice(0, 7) : unit === 'week' ? weekOf(d) : d;
     const last = out[out.length - 1];
     if (last?.key === key) last.dates.push(d);
     else out.push({ key, dates: [d] });
@@ -70,13 +86,19 @@ const uncalibrated = (kind: MarketKind, w: { weights: number[]; bias: number }, 
   calib: null,
 });
 
-const rawP = (spec: ModelSpec, ds: Dataset): number[] => ds.X.map((x) => predictUp(spec, Array.from(x)));
+/** Unclamped model scores: the isotonic map is fit on the raw scale (core clamps its output). */
+const rawP = (spec: ModelSpec, ds: Dataset): number[] => ds.X.map((x) => predictRaw(spec, Array.from(x)));
+
+/** Isotonic map with the production settings (min blocks of 200 samples / 20 windows, shrunk rates). */
+const calibFrom = (p: number[], y: number[], slugs: string[]): ModelSpec['calib'] => {
+  const c = fitIsotonic(p, y, { ...CALIB_OPTIONS, windows: slugs });
+  return c.x.length ? { x: c.x, y: c.y } : null;
+};
 
 /** Train on `train`, fit the isotonic map on `calib` predictions. */
 export function trainAndCalibrate(kind: MarketKind, train: Dataset, calib: Dataset, opts: TrainOptions, version: string): ModelSpec {
   const raw = uncalibrated(kind, trainLogistic(train.X, train.y, opts), version);
-  const c = fitIsotonic(rawP(raw, calib), Array.from(calib.y));
-  return parseModelSpec({ ...raw, calib: c.x.length ? c : null });
+  return parseModelSpec({ ...raw, calib: calibFrom(rawP(raw, calib), Array.from(calib.y), calib.meta.map((m) => m.slug)) });
 }
 
 /**
@@ -85,14 +107,16 @@ export function trainAndCalibrate(kind: MarketKind, train: Dataset, calib: Datas
  * out-of-sample even though the weights use everything. One period → in-sample calibration.
  */
 export function fitModel(ds: Dataset, kind: MarketKind, unit: FoldUnit, opts: TrainOptions, version: string): ModelSpec {
-  const dates = [...new Set(ds.meta.map((m) => dateOf(m.tSec)))];
+  const dates = [...new Set(ds.meta.map((m) => dateOf(m.tSec)))].sort();
   const periods = periodsOf(dates, unit);
   const full = uncalibrated(kind, trainLogistic(ds.X, ds.y, opts), version);
   const p: number[] = [];
   const y: number[] = [];
+  const slugs: string[] = [];
   if (periods.length < 2) {
     p.push(...rawP(full, ds));
     y.push(...ds.y);
+    slugs.push(...ds.meta.map((m) => m.slug));
   } else {
     for (const per of periods) {
       const rest = subset(ds, dates.filter((d) => !per.dates.includes(d)));
@@ -100,10 +124,10 @@ export function fitModel(ds: Dataset, kind: MarketKind, unit: FoldUnit, opts: Tr
       const m = uncalibrated(kind, trainLogistic(rest.X, rest.y, opts));
       p.push(...rawP(m, held));
       y.push(...held.y);
+      slugs.push(...held.meta.map((x) => x.slug));
     }
   }
-  const c = fitIsotonic(p, y);
-  return parseModelSpec({ ...full, calib: c.x.length ? c : null });
+  return parseModelSpec({ ...full, calib: calibFrom(p, y, slugs), trainFrom: dates[0], trainTo: dates.at(-1) });
 }
 
 export interface FoldResult {
@@ -144,7 +168,7 @@ export interface WalkForwardOptions {
 }
 
 /**
- * Monthly (or daily) walk-forward folds, an edge simulation on each fold's test windows with that
+ * Monthly, weekly or daily walk-forward folds, an edge simulation on each fold's test windows with that
  * fold's model, the final fit on all data, then writes `reports/{kind}-{date}.md` and
  * `packages/core/src/models/{kind}.json` (version `{kind}-YYYYMMDD`).
  */
@@ -190,33 +214,4 @@ export async function walkForward(kind: MarketKind, o: WalkForwardOptions): Prom
   const model = join(o.modelsDir, `${kind}.json`);
   writeFileSync(model, `${JSON.stringify(final, null, 2)}\n`);
   return { report, model, result };
-}
-
-function mergeEdge(kind: MarketKind, list: EdgeSimResult[]): EdgeSimResult {
-  const out: EdgeSimResult = {
-    kind,
-    windows: 0,
-    simulated: 0,
-    skippedNoMarket: 0,
-    skippedNoHistory: 0,
-    noCall: 0,
-    byGrade: {
-      'A+': { calls: 0, wins: 0, losses: 0, voids: 0, pnl: 0 },
-      A: { calls: 0, wins: 0, losses: 0, voids: 0, pnl: 0 },
-      B: { calls: 0, wins: 0, losses: 0, voids: 0, pnl: 0 },
-    },
-    calls: [],
-  };
-  for (const e of list) {
-    out.windows += e.windows;
-    out.simulated += e.simulated;
-    out.skippedNoMarket += e.skippedNoMarket;
-    out.skippedNoHistory += e.skippedNoHistory;
-    out.noCall += e.noCall;
-    for (const g of ['A+', 'A', 'B'] as const) {
-      for (const k of ['calls', 'wins', 'losses', 'voids', 'pnl'] as const) out.byGrade[g][k] += e.byGrade[g][k];
-    }
-    out.calls.push(...e.calls);
-  }
-  return out;
 }

@@ -13,6 +13,7 @@ export function takerFee(price: number): number {
   return m.takerRate * price * (1 - price);
 }
 
+/** edge = p − ask − fee; passes when edge ≥ minEdge and ask ≤ maxAsk. maxPrice ≤ maxAsk. */
 export function worthIt(
   p: number,
   ask: number,
@@ -20,8 +21,8 @@ export function worthIt(
 ): { edge: number; maxPrice: number; pass: boolean } {
   const feeAmt = fee(ask);
   const edge = p - ask - feeAmt;
-  const maxPrice = p - feeAmt - config.minEdge;
-  return { edge, maxPrice, pass: edge >= config.minEdge - 1e-9 };
+  const maxPrice = Math.min(config.maxAsk, p - feeAmt - config.minEdge);
+  return { edge, maxPrice, pass: ask <= config.maxAsk && edge >= config.minEdge - 1e-9 };
 }
 
 /** Average price of a market buy of `usd` dollars walking asks ascending; null if depth is too thin. */

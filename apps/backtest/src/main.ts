@@ -11,7 +11,7 @@ import { edgeSim, formatEdgeSim } from './edgeSim';
 import { PATHS } from './paths';
 import { DEFAULT_TRAIN } from './train';
 import { formatVerify, verifyLabels } from './verifyLabels';
-import { type FoldUnit, walkForward } from './walkForward';
+import { type FoldUnit, overlapsTraining, walkForward } from './walkForward';
 
 type Args = Record<string, string | true>;
 
@@ -108,7 +108,7 @@ async function cmdTrain(args: Args): Promise<void> {
   const ds = await loadDataset(kind, dates, step, { barsDir: PATHS.bars, cacheDir: PATHS.cache, workers: workersOf(args), rebuild: !!args.rebuild });
   console.log(`${kind}: ${ds.X.length} samples from ${dates.length} days (${((Date.now() - t0) / 1000).toFixed(0)} s)`);
   const unit = str(args, 'fold', 'month') as FoldUnit;
-  if (unit !== 'month' && unit !== 'day') throw new Error('--fold must be month or day');
+  if (unit !== 'month' && unit !== 'week' && unit !== 'day') throw new Error('--fold must be month, week or day');
   const lastFolds = num(args, 'last-folds', 0) || undefined;
   const { report, model, result } = await walkForward(kind, {
     ds,
@@ -146,11 +146,20 @@ async function cmdEdgeSim(args: Args): Promise<void> {
   const keep = all.meta.map((m, i) => i).filter((i) => all.meta[i]!.tSec >= fromSec && all.meta[i]!.tSec < toSec);
   const ds: Dataset = { X: keep.map((i) => all.X[i]!), y: Uint8Array.from(keep, (i) => all.y[i]!), meta: keep.map((i) => all.meta[i]!) };
   const spec = loadModel(kind);
-  console.log(`edgeSim ${kind} with model ${spec.version}: ${dateOf(ds.meta[0]?.tSec ?? 0)} ${ds.meta.length} samples`);
+  const from = dateOf(ds.meta[0]?.tSec ?? 0);
+  const to = dateOf(ds.meta.at(-1)?.tSec ?? 0);
+  const inSample = overlapsTraining(spec, from, to);
+  if (inSample && !args['allow-in-sample']) {
+    throw new Error(`${from}..${to} overlaps the training range of ${spec.version} (${spec.trainFrom}..${spec.trainTo}); pass --allow-in-sample to run anyway (every output is labelled IN-SAMPLE)`);
+  }
+  const tag = inSample ? 'IN-SAMPLE: ' : '';
+  console.log(`${tag}edgeSim ${kind} with model ${spec.version}: ${from}..${to} ${ds.meta.length} samples`);
   const r = await edgeSim(kind, ds, spec, pmDeps());
-  console.log(formatEdgeSim(r));
+  console.log(formatEdgeSim(r, { inSample }));
   for (const c of r.calls) {
-    console.log(`  ${c.slug} ${c.grade.padEnd(2)} ${c.direction.padEnd(4)} p ${c.p.toFixed(3)} ask ${c.askAtPublish.toFixed(3)} entry ${c.entry.toFixed(3)} → ${c.outcome} pnl ${c.pnl.toFixed(3)}`);
+    console.log(
+      `  ${tag}${c.slug} ${c.grade.padEnd(2)} ${c.direction.padEnd(4)} p ${c.p.toFixed(3)} +${c.secToPublish}s ask ${c.askAtPublish.toFixed(3)} entry ${c.entryOpt.toFixed(3)}/${c.entryPess.toFixed(3)} → ${c.outcome} pnl ${c.pnlOpt.toFixed(3)}/${c.pnlPess.toFixed(3)}`,
+    );
   }
 }
 

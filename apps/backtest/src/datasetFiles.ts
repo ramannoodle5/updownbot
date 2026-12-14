@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { FEATURE_NAMES, type MarketKind, windowFor } from '@dexup/core';
 import { readBars } from './buildBars';
@@ -33,8 +35,34 @@ export function buildDayRows(kind: MarketKind, date: string, step: number, barsD
 const MAGIC = 0x44585331; // "DXS1"
 const VERSION = 1;
 
+/** 12-hex hash of (relative path, content) pairs, order-independent. */
+export function sourceHash(files: [string, string][]): string {
+  const h = createHash('sha256');
+  for (const [name, content] of [...files].sort((a, b) => (a[0] < b[0] ? -1 : 1))) h.update(`${name}\0${content}\0`);
+  return h.digest('hex').slice(0, 12);
+}
+
+function tsFiles(dir: string, rel = ''): [string, string][] {
+  const out: [string, string][] = [];
+  for (const e of readdirSync(join(dir, rel), { withFileTypes: true })) {
+    const r = rel ? `${rel}/${e.name}` : e.name;
+    if (e.isDirectory()) out.push(...tsFiles(dir, r));
+    else if (e.name.endsWith('.ts')) out.push([r, readFileSync(join(dir, r), 'utf8').replaceAll('\r\n', '\n')]);
+  }
+  return out;
+}
+
+/**
+ * Feature version: a hash of every core source file plus the dataset builder. Any change to the
+ * feature, label or sampling code gives a new cache directory, so stale rows are never reused.
+ */
+export const FEATURE_VERSION = sourceHash([
+  ...tsFiles(fileURLToPath(new URL('../../../packages/core/src/', import.meta.url))).map(([n, c]): [string, string] => [`core/${n}`, c]),
+  ['backtest/dataset.ts', readFileSync(fileURLToPath(new URL('./dataset.ts', import.meta.url)), 'utf8').replaceAll('\r\n', '\n')],
+]);
+
 export const cachePath = (cacheDir: string, kind: MarketKind, step: number, date: string): string =>
-  join(cacheDir, 'dataset', `${kind}-s${step}`, `${date}.bin`);
+  join(cacheDir, 'dataset', `${kind}-s${step}-${FEATURE_VERSION}`, `${date}.bin`);
 
 export function writeDayCache(path: string, ds: Dataset, hadPrev: boolean): void {
   const n = ds.X.length;

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { FEATURE_NAMES, parseModelSpec, predictUp } from '@dexup/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Dataset } from '../src/dataset';
-import { fitModel, makeFolds, periodsOf, walkForward } from '../src/walkForward';
+import { fitModel, makeFolds, overlapsTraining, periodsOf, walkForward } from '../src/walkForward';
 
 describe('makeFolds', () => {
   const dates = ['2026-01-30', '2026-01-31', '2026-02-01', '2026-02-15', '2026-03-02', '2026-04-10', '2026-04-11'];
@@ -28,6 +28,15 @@ describe('makeFolds', () => {
     expect(makeFolds(week, 'day', 1)).toEqual([
       { test: '2026-12-12', train: week.slice(0, 5), calib: ['2026-12-11'], testDates: ['2026-12-12'] },
     ]);
+  });
+
+  it('supports ISO-week folds (Monday-based)', () => {
+    const month = Array.from({ length: 30 }, (_, i) => new Date(Date.UTC(2026, 10, 13 + i)).toISOString().slice(0, 10));
+    const p = periodsOf(month, 'week');
+    expect(p[0]).toEqual({ key: '2026-11-09', dates: ['2026-11-13', '2026-11-14', '2026-11-15'] }); // Fri–Sun of that week
+    expect(p[1]!.dates).toEqual(['2026-11-16', '2026-11-17', '2026-11-18', '2026-11-19', '2026-11-20', '2026-11-21', '2026-11-22']);
+    expect(p.map((x) => x.key)).toEqual(['2026-11-09', '2026-11-16', '2026-11-23', '2026-11-30', '2026-12-07']);
+    expect(makeFolds(month, 'week')).toHaveLength(3);
   });
 
   it('needs at least three periods', () => {
@@ -77,15 +86,37 @@ describe('walkForward', () => {
     expect(report).toBe(join(dir, 'reports', '5m-2026-12-13.md'));
     expect(result.folds).toHaveLength(1);
     const md = readFileSync(report, 'utf8');
-    for (const s of ['## Folds', '| 2026-12-03 | 1500 | 1500 | 1500 |', '### Every sample', '| A+ |', '## Calibration', '| 10 |', 'predicted p', '## Edge simulation', 'Not run.', '`5m-20261213`']) {
+    for (const s of ['## Folds', '| 2026-12-03 | 1500 | 1500 | 1500 |', '### Every sample', '| A+ |', '## Calibration', '| 10 |', 'predicted p', '## Edge simulation', 'Not run.', '`5m-20261213`', 'diagnostic only, not tradeable', '3 days', 'train on every day before the calibration day', 'Backtest ROI is an estimate, not a customer number. Real ROI comes from paper-mode fills.']) {
       expect(md).toContain(s);
     }
+    // Wilson 95% intervals on win rates; n windows and n days next to the tables
+    expect(md).toMatch(/\| A\+ \| \d+ \| \d+\.\d% \(\d+\.\d–\d+\.\d%\) \|/);
+    expect(md).toMatch(/\d+ windows over 1 day/);
     const spec = parseModelSpec(JSON.parse(readFileSync(model, 'utf8')));
     expect(spec).toMatchObject({ version: '5m-20261213', kind: '5m' });
   });
 });
 
+describe('in-sample guard', () => {
+  const spec = { trainFrom: '2026-11-13', trainTo: '2026-12-12' };
+  it('detects any overlap of a date range with the training range', () => {
+    expect(overlapsTraining(spec, '2026-12-12', '2026-12-13')).toBe(true);
+    expect(overlapsTraining(spec, '2026-11-01', '2026-11-13')).toBe(true);
+    expect(overlapsTraining(spec, '2026-12-13', '2026-12-20')).toBe(false);
+    expect(overlapsTraining(spec, '2026-11-01', '2026-11-12')).toBe(false);
+    expect(overlapsTraining({}, '2026-12-12', '2026-12-12')).toBe(false); // no recorded range (v0)
+  });
+});
+
 describe('fitModel', () => {
+  it('records the training date range and shrinks the calibration tails', () => {
+    const spec = fitModel(synth(), '5m', 'day', { l2: 1e-3, epochs: 100, lr: 0.5 }, 'v');
+    expect(spec).toMatchObject({ trainFrom: '2026-12-01', trainTo: '2026-12-03' });
+    // the tails are shrunk: never exactly 0 or 1
+    expect(spec.calib!.y[0]).toBeGreaterThan(0);
+    expect(spec.calib!.y.at(-1)).toBeLessThan(1);
+  });
+
   it('writes a valid ModelSpec whose calibrated p tracks the hit rate', () => {
     const ds = synth();
     const spec = fitModel(ds, '5m', 'day', { l2: 1e-3, epochs: 300, lr: 0.5 }, '5m-20261213');

@@ -117,32 +117,56 @@ export interface PricePoint {
   res: number;
 }
 
-/** One-minute price history of a token over [startSec, endSec), or null on failure. */
+interface HistoryPage {
+  data?: { timestamp?: unknown; price?: unknown; resolution_seconds?: unknown; resolutionSeconds?: unknown }[];
+  pagination?: { has_more?: unknown; next_cursor?: unknown };
+}
+
+/** One-minute price history of a token over [startSec, endSec), following pagination; null on failure. */
 export async function priceHistory(tokenId: string, startSec: number, endSec: number, deps: PmDeps = {}): Promise<PricePoint[] | null> {
-  const q = new URLSearchParams({ tokenId, start: String(startSec), end: String(endSec), bucketSeconds: '60' });
-  const json = (await getJson(`${PRICES_URL}?${q}`, deps, (j) => endSec * 1000 < Date.now() - 3_600_000 && Array.isArray((j as { data?: unknown })?.data))) as {
-    data?: { timestamp?: unknown; price?: unknown; resolution_seconds?: unknown; resolutionSeconds?: unknown }[];
-  } | null;
-  if (!json || !Array.isArray(json.data)) return null;
   const out: PricePoint[] = [];
-  for (const d of json.data) {
-    const ts = Number(d.timestamp);
-    const p = Number(d.price);
-    const res = Number(d.resolution_seconds ?? d.resolutionSeconds ?? 60);
-    if (!Number.isFinite(ts) || !Number.isFinite(p)) continue;
-    out.push({ t: ts > 1e12 ? ts / 1000 : ts, p, res: Number.isFinite(res) ? res : 60 });
+  let cursor: string | null = null;
+  for (let page = 0; page < 50; page++) {
+    const q = new URLSearchParams({ tokenId, start: String(startSec), end: String(endSec), bucketSeconds: '60' });
+    if (cursor) q.set('cursor', cursor);
+    const settled = (j: unknown) => endSec * 1000 < Date.now() - 3_600_000 && Array.isArray((j as HistoryPage)?.data);
+    const json = (await getJson(`${PRICES_URL}?${q}`, deps, settled)) as HistoryPage | null;
+    if (!json || !Array.isArray(json.data)) return null;
+    for (const d of json.data) {
+      const ts = Number(d.timestamp);
+      const p = Number(d.price);
+      const res = Number(d.resolution_seconds ?? d.resolutionSeconds ?? 60);
+      if (!Number.isFinite(ts) || !Number.isFinite(p)) continue;
+      out.push({ t: ts > 1e12 ? ts / 1000 : ts, p, res: Number.isFinite(res) ? res : 60 });
+    }
+    const next = json.pagination?.next_cursor;
+    if (json.pagination?.has_more !== true || typeof next !== 'string' || !next) break;
+    cursor = next;
   }
   return out.sort((a, b) => a.t - b.t);
 }
 
+/** Maximum age of a price, measured from the close of its observation window (review ruling). */
+export const MAX_PRICE_AGE_SEC = 60;
+
 /**
- * Latest price known at `tSec`. An observation is only used once its window has closed
- * (t + res ≤ tSec): the API does not say where in the window the price was seen, so this is the
- * no-lookahead reading.
+ * Latest price known at `tSec` (the optimistic reading). An observation is only used once its
+ * window has closed (t + res ≤ tSec): the API does not say where in the window the price was seen.
+ * A price whose window closed more than `maxAgeSec` before tSec is stale → null.
  */
-export function priceAt(hist: PricePoint[], tSec: number): number | null {
+export function priceAt(hist: PricePoint[], tSec: number, maxAgeSec = MAX_PRICE_AGE_SEC): number | null {
+  let out: PricePoint | null = null;
+  for (const h of hist) if (h.t + h.res <= tSec) out = h;
+  return out && tSec - (out.t + out.res) <= maxAgeSec ? out.p : null;
+}
+
+/**
+ * Price of the bucket containing `tSec` (t ≤ tSec < t + res, or an exact tick at tSec): the
+ * pessimistic reading, since the bucket may already include moves after tSec. null in a gap.
+ */
+export function bucketPrice(hist: PricePoint[], tSec: number): number | null {
   let out: number | null = null;
-  for (const h of hist) if (h.t + h.res <= tSec) out = h.p;
+  for (const h of hist) if (h.t <= tSec && (tSec < h.t + h.res || (h.res === 0 && h.t === tSec))) out = h.p;
   return out;
 }
 

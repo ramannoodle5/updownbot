@@ -30,6 +30,11 @@ export interface FeatureContext {
   bars1m: Bar[];
   book: BookSnapshot | null;
   deriv: DerivSnapshot | null;
+  /**
+   * Reference last price for distZ. The model is trained on Binance-futures prices, so live passes
+   * the futures close here; absent → the last close of bars1s.
+   */
+  refClose?: number;
 }
 
 export function buildContext(args: {
@@ -39,6 +44,7 @@ export function buildContext(args: {
   bars1s: Bar[];
   book: BookSnapshot | null;
   deriv: DerivSnapshot | null;
+  refClose?: number;
 }): FeatureContext {
   // No lookahead: only bars that closed before nowSec may be seen.
   const n = args.bars1s.length;

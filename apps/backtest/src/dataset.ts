@@ -41,18 +41,26 @@ export function appendFilled(buf: Bar[], next: Bar[]): void {
   }
 }
 
-/** Mean close of the 60 bars before `atSec` in a contiguous buffer (null if fewer than 30). */
+/** A TWAP span needs at least this many seconds with real trades (flat-filled gaps don't count). */
+export const MIN_TRADED_SEC = 30;
+
+/**
+ * Mean close of the 60 bars before `atSec` in a contiguous buffer; null if fewer than 30 bars, or
+ * fewer than MIN_TRADED_SEC of them had trades (the span is mostly a flat-filled gap).
+ */
 function twapAt(buf: Bar[], atSec: number): number | null {
   const t0 = buf[0]!.t;
   const from = Math.max(0, atSec - 60 - t0);
   const to = Math.max(0, Math.min(buf.length, atSec - t0));
-  return twap60(buf.slice(from, to), atSec);
+  const span = buf.slice(from, to);
+  if (span.filter((b) => b.trades > 0).length < MIN_TRADED_SEC) return null;
+  return twap60(span, atSec);
 }
 
 /**
  * Walks windows over a stream of day bar arrays (oldest first) with a rolling buffer, calling
- * `onWindow` for each window whose start and end TWAPs both exist. `firstStart` lets callers skip
- * windows before a point. The buffer keeps `keepSec` seconds before the next window's start.
+ * `onWindow` for each window whose start and end TWAPs both exist (each span with ≥ 30 traded seconds).
+ * The buffer keeps `keepSec` seconds before the next window's start.
  */
 function walkWindows(
   days: Iterable<Bar[]>,

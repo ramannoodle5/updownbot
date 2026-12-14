@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { FEATURE_NAMES, V0_MODEL, buildFeatures, computeVotes, parseModelSpec, predictUp } from '../src/model';
+import config from '../src/config';
+import { FEATURE_NAMES, V0_MODEL, buildFeatures, computeVotes, parseModelSpec, predictRaw, predictUp } from '../src/model';
 import { loadModel } from '../src/node';
 import type { ModelSpec } from '../src/model';
 import { buildContext } from '../src/indicators/context';
@@ -155,8 +156,52 @@ describe('model', () => {
       expect(() => parseModelSpec({ ...good(), bias: Infinity })).toThrow(/bias/);
       expect(() => parseModelSpec({ ...good(), featureNames: [...FEATURE_NAMES].reverse() })).toThrow(/featureNames/);
       expect(() => parseModelSpec({ ...good(), calib: { x: [0, 1], y: [0] } })).toThrow(/calib/);
-      expect(() => parseModelSpec({ ...good(), calib: { x: [0, 0.5, 0.5], y: [0, 1, 1] } })).toThrow(/strictly increasing/);
+      expect(() => parseModelSpec({ ...good(), calib: { x: [0, 0.5, 0.4], y: [0, 0.5, 1] } })).toThrow(/calib\.x must be non-decreasing/);
+      expect(() => parseModelSpec({ ...good(), calib: { x: [0, 0.5, 1], y: [0, 0.6, 0.5] } })).toThrow(/calib\.y must be non-decreasing/);
+      expect(() => parseModelSpec({ ...good(), calib: { x: [0, 1], y: [-0.1, 0.5] } })).toThrow(/calib\.y must be in \[0, 1\]/);
+      expect(() => parseModelSpec({ ...good(), calib: { x: [0, 1], y: [0.5, 1.2] } })).toThrow(/calib\.y must be in \[0, 1\]/);
       expect(() => parseModelSpec({ ...good(), calib: { x: [0, NaN], y: [0, 1] } })).toThrow(/calib/);
+      expect(() => parseModelSpec({ ...good(), trainFrom: 20261201 })).toThrow(/trainFrom/);
+      expect(() => parseModelSpec({ ...good(), trainTo: '12/01/2026' })).toThrow(/trainTo/);
+    });
+    it('accepts non-decreasing calib x (step knots) and keeps the optional training range', () => {
+      const s = parseModelSpec({ ...good(), calib: { x: [0, 0.5, 0.5, 1], y: [0.1, 0.3, 0.6, 0.9] }, trainFrom: '2026-11-13', trainTo: '2026-12-12' });
+      expect(s.calib).toEqual({ x: [0, 0.5, 0.5, 1], y: [0.1, 0.3, 0.6, 0.9] });
+      expect(s).toMatchObject({ trainFrom: '2026-11-13', trainTo: '2026-12-12' });
+      expect('trainFrom' in parseModelSpec(good())).toBe(false);
+    });
+  });
+
+  describe('probability clamp (config.pClamp)', () => {
+    const base = V0_MODEL('5m');
+    const f = feats();
+    const withBias = (bias: number, calib: ModelSpec['calib'] = null): ModelSpec => ({ ...base, weights: base.weights.map(() => 0), bias, calib });
+    it('clamps uncalibrated output to [0.02, 0.98], while predictRaw stays unclamped', () => {
+      expect(config.pClamp).toEqual({ lo: 0.02, hi: 0.98 });
+      expect(predictUp(withBias(10), f)).toBe(0.98);
+      expect(predictUp(withBias(-10), f)).toBe(0.02);
+      expect(predictRaw(withBias(10), f)).toBeCloseTo(1 / (1 + Math.exp(-10)), 12);
+      expect(predictRaw(withBias(10, { x: [0, 1], y: [0.2, 0.3] }), f)).toBeGreaterThan(0.99); // ignores calib
+    });
+    it('clamps calibrated output too', () => {
+      expect(predictUp(withBias(3, { x: [0, 0.5, 0.9], y: [0, 0.5, 1] }), f)).toBe(0.98);
+      expect(predictUp(withBias(-3, { x: [0.1, 0.5, 1], y: [0, 0.5, 1] }), f)).toBe(0.02);
+      expect(predictUp(withBias(0, { x: [0, 1], y: [0, 1] }), f)).toBeCloseTo(0.5, 12);
+    });
+  });
+
+  describe('refClose (live futures reference price)', () => {
+    it('distZ uses refClose instead of the mixed-series last close when given', () => {
+      const ctx = scenario(1, 31);
+      const iz = FEATURE_NAMES.indexOf('distZ');
+      const last = ctx.bars1s[ctx.bars1s.length - 1]!.c;
+      const atPtb = { ...ctx, priceToBeat: last };
+      expect(feats(atPtb)[iz]).toBe(0);
+      expect(feats({ ...atPtb, refClose: last + 30 })[iz]).toBeGreaterThan(0);
+      expect(feats({ ...atPtb, refClose: last - 30 })[iz]).toBeLessThan(0);
+      const viaBuild = buildContext({ nowSec: ctx.nowSec, window: ctx.window, priceToBeat: last, bars1s: ctx.bars1s, book: null, deriv: null, refClose: last + 30 });
+      expect(viaBuild.refClose).toBe(last + 30);
+      expect(feats(viaBuild)[iz]).toBe(feats({ ...atPtb, book: null, refClose: last + 30 })[iz]);
     });
   });
 });
