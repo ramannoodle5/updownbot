@@ -9,7 +9,7 @@ import { makeBars } from './fixtures';
 const T0 = 1_765_584_000;
 const ctxOf = (bars1s: Bar[], history?: Bar[]) => {
   const nowSec = bars1s.at(-1)!.t + 1;
-  return buildContext({ nowSec, window: windowFor('5m', nowSec), priceToBeat: 1, bars1s, book: null, deriv: null, bars1mHistory: history });
+  return buildContext({ nowSec, window: windowFor('5m', nowSec), modelStrike: 1, bars1s, book: null, deriv: null, bars1mHistory: history });
 };
 
 describe('warmupStatus (no calls until the context is like training)', () => {

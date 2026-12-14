@@ -13,6 +13,32 @@ const zeroDelta = (): Record<Venue, number> => ({
   bybit: 0,
 });
 
+/** Where a closed bar's OHLC came from: the price venue, or every venue (fallback). */
+export type PriceSource = Venue | 'all';
+
+export interface BarAggregatorOptions {
+  /**
+   * Take OHLC from this venue's trades only while it is fresh (volume and flow still come from
+   * every venue). The model is trained on Binance-futures prices, so live passes 'binance-fut'.
+   */
+  priceVenue?: Venue;
+  /**
+   * Freshness, judged on exchange time only: second t is priced from the venue while its newest
+   * trade at or before t is at most this old at the end of t ((t+1)·1000 − tsMs). Default staleFeedMs.
+   */
+  staleMs?: number;
+  /** Called on the first closed bar and whenever the price source changes. */
+  onPriceSource?: (source: PriceSource, t: number) => void;
+}
+
+interface Ohlc {
+  o: number;
+  h: number;
+  l: number;
+  c: number;
+  lastMs: number;
+}
+
 /** Aggregates raw trades into closed 1-second bars. */
 export class BarAggregator {
   /** Trades ignored because their second was already closed. */
@@ -23,6 +49,13 @@ export class BarAggregator {
   /** Next second to emit; null until the first trade. */
   private nextSec: number | null = null;
   private lastClose = 0;
+  /** Price-venue OHLC per open second, its last close and newest trade time (exchange ms). */
+  private venueOpen = new Map<number, Ohlc>();
+  private venueClose = NaN;
+  private venueLastMs = -Infinity;
+  private source: PriceSource | null = null;
+
+  constructor(private readonly opts: BarAggregatorOptions = {}) {}
 
   add(trade: Trade): void {
     const key = `${trade.venue}:${trade.id}`;
@@ -34,6 +67,17 @@ export class BarAggregator {
     }
     this.seen.set(key, sec);
     if (this.nextSec === null) this.nextSec = sec;
+
+    if (trade.venue === this.opts.priceVenue) {
+      const v = this.venueOpen.get(sec);
+      if (!v) this.venueOpen.set(sec, { o: trade.price, h: trade.price, l: trade.price, c: trade.price, lastMs: trade.tsMs });
+      else {
+        v.h = Math.max(v.h, trade.price);
+        v.l = Math.min(v.l, trade.price);
+        v.c = trade.price;
+        v.lastMs = Math.max(v.lastMs, trade.tsMs);
+      }
+    }
 
     let bar = this.open.get(sec);
     if (!bar) {
@@ -65,24 +109,49 @@ export class BarAggregator {
     const out: Bar[] = [];
     if (this.nextSec === null) return out;
     for (let t = this.nextSec; t < tsSec; t++) {
-      const bar = this.open.get(t);
+      let bar = this.open.get(t);
       if (bar) {
         this.open.delete(t);
         this.lastClose = bar.c;
-        out.push(bar);
       } else {
         const p = this.lastClose;
-        out.push({
+        bar = {
           t, o: p, h: p, l: p, c: p,
           buyVol: 0, sellVol: 0, trades: 0, bigBuyVol: 0, bigSellVol: 0,
           venueDelta: zeroDelta(),
-        });
+        };
       }
+      if (this.opts.priceVenue) this.priceFromVenue(bar);
+      out.push(bar);
       this.nextSec = t + 1;
     }
     const cutoff = tsSec - DEDUPE_WINDOW_SEC;
     for (const [k, s] of this.seen) if (s < cutoff) this.seen.delete(k);
     return out;
+  }
+
+  /** Overwrites the bar's OHLC with the price venue's while it is fresh (see BarAggregatorOptions). */
+  private priceFromVenue(bar: Bar): void {
+    const v = this.venueOpen.get(bar.t);
+    if (v) {
+      this.venueOpen.delete(bar.t);
+      this.venueClose = v.c;
+      this.venueLastMs = Math.max(this.venueLastMs, v.lastMs);
+    }
+    const staleMs = this.opts.staleMs ?? config.staleFeedMs;
+    const fresh = this.venueLastMs >= (bar.t + 1) * 1000 - staleMs;
+    if (fresh) {
+      const p = this.venueClose;
+      bar.o = v ? v.o : p;
+      bar.h = v ? v.h : p;
+      bar.l = v ? v.l : p;
+      bar.c = v ? v.c : p;
+    }
+    const source: PriceSource = fresh ? this.opts.priceVenue! : 'all';
+    if (source !== this.source) {
+      this.source = source;
+      this.opts.onPriceSource?.(source, bar.t);
+    }
   }
 }
 
@@ -131,19 +200,42 @@ export const HISTORY_1M_BARS = 300;
 
 /**
  * The 1m series for the indicators: stored 1m bars (e.g. backfilled from exchange klines) under the
- * 1m bars built from live 1s bars. Live minutes win on the same minute, except a first live minute
- * the 1s buffer only saw part of (`live1sStartSec` falls inside it), where a stored full minute is
- * better. Stored minutes that had not closed by `nowSec` are dropped (no lookahead). Keeps the newest
- * 300 minutes, or every live minute if live alone has more. No history: `live1m` is returned as is.
+ * 1m bars built from the live 1s bars `live1s`. A live minute wins on the same minute when the 1s
+ * bars cover all 60 of its seconds; a live minute with less coverage (the first after a restart, or
+ * one with a hole) gives way to a stored full minute. A partial live minute without a stored one
+ * stays (e.g. the minute still forming). Stored minutes that had not closed by `nowSec` are dropped
+ * (no lookahead). Keeps the newest 300 minutes, or every live minute if live alone has more.
  */
-export function withHistory1m(history: readonly Bar[], live1m: Bar[], live1sStartSec: number | null, nowSec: number): Bar[] {
+export function withHistory1m(history: readonly Bar[], live1s: readonly Bar[], nowSec: number): Bar[] {
+  const live1m = resample(live1s as Bar[], 60);
   if (history.length === 0) return live1m;
   const stored = new Map<number, Bar>();
   for (const b of history) if (b.t + 60 <= nowSec) stored.set(b.t, b);
-  let live = live1m;
-  const first = live[0];
-  if (first && live1sStartSec !== null && live1sStartSec > first.t && stored.has(first.t)) live = live.slice(1);
+  const covered = new Map<number, number>();
+  for (const b of live1s) {
+    const m = Math.floor(b.t / 60) * 60;
+    covered.set(m, (covered.get(m) ?? 0) + 1);
+  }
+  const live = live1m.filter((b) => (covered.get(b.t) ?? 0) >= 60 || !stored.has(b.t));
   for (const b of live) stored.delete(b.t);
   const out = [...stored.values(), ...live].sort((a, b) => a.t - b.t);
   return out.slice(-Math.max(HISTORY_1M_BARS, live.length));
+}
+
+/** Fewest contiguous stored minutes worth passing to the model (review ruling). */
+export const MIN_HISTORY_RUN_1M = 60;
+
+/**
+ * The stored minutes the model may see. The model is trained on Binance-futures prices, so minutes
+ * not from Binance futures or the engine itself are dropped: Coinbase-filled minutes (stored with
+ * no taker split, buyVol = sellVol = 0) and any minute `excluded(t)` says came from elsewhere. Of
+ * what remains, only the newest contiguous run is kept, and none if it is shorter than
+ * MIN_HISTORY_RUN_1M minutes. Input sorted by t.
+ */
+export function modelHistory1m(history: readonly Bar[], excluded: (t: number) => boolean = () => false): Bar[] {
+  const ok = history.filter((b) => b.buyVol + b.sellVol > 0 && !excluded(b.t));
+  let i = ok.length - 1;
+  while (i > 0 && ok[i]!.t - ok[i - 1]!.t === 60) i--;
+  const run = ok.slice(Math.max(0, i));
+  return run.length >= MIN_HISTORY_RUN_1M ? run : [];
 }

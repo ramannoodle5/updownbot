@@ -77,6 +77,16 @@ describe('download', () => {
     expect(n).toBe(4); // first try + 3 retries
   });
 
+  it('retries a 200 response that has no body (a dropped transfer, not a client error)', async () => {
+    let zipTries = 0;
+    const f = (async (url: string | URL | Request) => {
+      if (String(url).endsWith('.CHECKSUM')) return new Response(`${sha}  x.zip\n`);
+      return ++zipTries === 1 ? new Response(null, { status: 200 }) : new Response(bytes);
+    }) as typeof fetch;
+    expect(await downloadDay('futures', '2026-12-11', dir, f, { retryDelayMs: 1 })).toBe('downloaded');
+    expect(zipTries).toBe(2);
+  });
+
   it('skips files already present without fetching', async () => {
     mkdirSync(join(dir, 'spot'), { recursive: true });
     writeFileSync(join(dir, 'spot', 'BTCUSDT-aggTrades-2026-12-12.zip'), bytes);

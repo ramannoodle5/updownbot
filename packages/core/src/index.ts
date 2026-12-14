@@ -2,7 +2,8 @@ export * from './types';
 export * from './window';
 export { default as config } from './config';
 export type { Config, GradeRule } from './config';
-export { BarAggregator, HISTORY_1M_BARS, resample, twap60, withHistory1m } from './bars';
+export { BarAggregator, HISTORY_1M_BARS, MIN_HISTORY_RUN_1M, modelHistory1m, resample, twap60, withHistory1m } from './bars';
+export type { BarAggregatorOptions, PriceSource } from './bars';
 export * as ta from './ta';
 export { buildContext } from './indicators/context';
 export type { Group, BookSnapshot, DerivSnapshot, FeatureContext } from './indicators/context';
@@ -21,6 +22,7 @@ export type {
   WindowState,
   PublishedCall,
   EngineEvent,
+  HiddenReason,
 } from './state';
 export { openScalp, stepScalp, scalpPnl } from './scalp';
 export type { ScalpPos } from './scalp';

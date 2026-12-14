@@ -1,7 +1,7 @@
 import { FEATURE_NAMES, type ModelSpec, V0_MODEL, takerFee, windowFor } from '@dexup/core';
 import { describe, expect, it } from 'vitest';
 import type { Dataset } from '../src/dataset';
-import { CAVEAT, edgeSim, formatEdgeSim, summarize } from '../src/edgeSim';
+import { CAVEAT, edgeSim, formatEdgeSim, labelInSample, summarize } from '../src/edgeSim';
 import { gammaItem, stubFetch } from './stubFetch';
 
 const S0 = 1797112800;
@@ -99,8 +99,37 @@ describe('edgeSim', () => {
     expect(md).toMatch(/ROI optimistic/);
     expect(md).toMatch(/ROI pessimistic/);
     expect(md).toMatch(/Time to publish.*median 5 s/s);
-    expect(md).toMatch(/6 windows over 1 day/);
+    expect(md).toMatch(/6 windows: simulated 4 over 1 day/);
     expect(md).toMatch(/1 not listed or unresolved, 1 without price history/);
+  });
+
+  it('counts only the days of simulated windows (a skipped window on another day adds none)', async () => {
+    const ds = dataset();
+    const nextDay = S0 + 86_400;
+    const lateSlug = windowFor('5m', nextDay).slug;
+    for (let t = nextDay + 5; t <= nextDay + 240; t += 5) {
+      ds.X.push(new Float64Array(FEATURE_NAMES.length).fill(1));
+      ds.meta.push({ slug: lateSlug, tSec: t });
+    }
+    ds.y = new Uint8Array(ds.X.length).fill(1);
+    const base = fetchStub();
+    const f = (async (url: string | URL | Request, init?: RequestInit) => {
+      const u = new URL(String(url));
+      if (u.hostname === 'gamma-api.polymarket.com' && u.searchParams.get('slug') === lateSlug) {
+        return new Response('[]', { headers: { 'content-type': 'application/json' } });
+      }
+      return base(url, init);
+    }) as typeof fetch;
+    const r = await edgeSim('5m', ds, spec, { fetch: f });
+    expect(r).toMatchObject({ windows: 7, simulated: 4, skippedNoMarket: 2 });
+    expect(r.days).toHaveLength(1);
+    expect(formatEdgeSim(r)).toMatch(/7 windows: simulated 4 over 1 day/);
+  });
+
+  it('keeps blockquotes (the caveat) intact when labelling IN-SAMPLE', () => {
+    expect(labelInSample(`> **${CAVEAT}**\n\nplain\n| a | b |\n|---|---|\n| 1 | 2 |`)).toBe(
+      `> IN-SAMPLE: **${CAVEAT}**\n\nIN-SAMPLE: plain\n| IN-SAMPLE a | b |\n|---|---|\n| IN-SAMPLE 1 | 2 |`,
+    );
   });
 
   it('labels every output line IN-SAMPLE when asked (table separators excepted)', async () => {

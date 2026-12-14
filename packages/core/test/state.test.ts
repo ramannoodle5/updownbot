@@ -148,6 +148,16 @@ describe('stepWindow', () => {
     expect(r.events[0]).toMatchObject({ type: 'HIDDEN', reason: 'edge' });
   });
 
+  it('an ask above config.maxAsk (0.85) gives HIDDEN(maxAsk), not HIDDEN(edge), even with a huge edge', () => {
+    const sure = ev({ grade: 'A+', p: 0.98, pUp: 0.98 });
+    const r = run(initWindow(w5), tick(w5.start + 6, { eval: sure, askUp: 0.86 }));
+    expect(types(r)).toEqual(['HIDDEN']);
+    expect(r.events[0]).toMatchObject({ type: 'HIDDEN', reason: 'maxAsk' });
+    expect(r.state.phase).toBe('SCANNING');
+    // at exactly maxAsk the same eval publishes
+    expect(types(run(initWindow(w5), tick(w5.start + 6, { eval: sure, askUp: 0.85 })))).toEqual(['CALLOUT']);
+  });
+
   it('thin edge gives HIDDEN(edge) rate-limited to one per 30s', () => {
     let r = run(initWindow(w5), tick(w5.start + 10, { askUp: 0.7 }));
     expect(r.events).toHaveLength(1);

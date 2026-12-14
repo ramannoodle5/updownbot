@@ -106,7 +106,7 @@ export function buildDataset(days: Iterable<Bar[]>, kind: MarketKind, sampleEver
       const ctx = buildContext({
         nowSec: tSec,
         window: w,
-        priceToBeat: twapStart,
+        modelStrike: twapStart,
         bars1s: buf.slice(i - WARMUP_SEC, i),
         book: null,
         deriv: null,

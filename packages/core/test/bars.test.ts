@@ -11,6 +11,58 @@ const mkBar = (t: number, c: number, over: Partial<Bar> = {}): Bar => ({
   venueDelta: { 'binance-fut': 0, 'binance-spot': 0, coinbase: 0, bybit: 0 }, ...over,
 });
 
+describe('BarAggregator with a price venue (live: Binance-futures prices, all-venue flow)', () => {
+  const STALE = 5000;
+  const fut = (tsMs: number, price: number, id: string) => tr(tsMs, price, 1, 'buy', id, 'binance-fut');
+  const cb = (tsMs: number, price: number, id: string) => tr(tsMs, price, 2, 'sell', id, 'coinbase');
+
+  it('takes OHLC from futures trades while volume and flow come from every venue', () => {
+    const a = new BarAggregator({ priceVenue: 'binance-fut', staleMs: STALE });
+    a.add(fut(100, 100, 'f1'));
+    a.add(cb(200, 150, 'c1'));
+    a.add(fut(300, 102, 'f2'));
+    a.add(cb(400, 50, 'c2'));
+    const b = a.closeUpTo(1)[0]!;
+    expect([b.o, b.h, b.l, b.c]).toEqual([100, 102, 100, 102]);
+    expect([b.buyVol, b.sellVol, b.trades]).toEqual([2, 4, 4]);
+    expect(b.venueDelta).toMatchObject({ 'binance-fut': 2, coinbase: -4 });
+  });
+
+  it('a fresh second without a futures trade is flat at the last futures close', () => {
+    const a = new BarAggregator({ priceVenue: 'binance-fut', staleMs: STALE });
+    a.add(fut(100, 100, 'f1'));
+    a.add(cb(1100, 150, 'c1'));
+    a.add(cb(2100, 140, 'c2'));
+    const [, b1, b2] = a.closeUpTo(3);
+    expect([b1!.o, b1!.h, b1!.l, b1!.c, b1!.sellVol]).toEqual([100, 100, 100, 100, 2]);
+    expect(b2!.c).toBe(100);
+  });
+
+  it('falls back to all-venue prices when futures are stale, judged on exchange time, and back again (fresh → stale → fresh)', () => {
+    const src: [string, number][] = [];
+    const a = new BarAggregator({ priceVenue: 'binance-fut', staleMs: STALE, onPriceSource: (s, t) => void src.push([s, t]) });
+    a.add(fut(100, 100, 'f1'));
+    for (let s = 1; s <= 8; s++) a.add(cb(s * 1000 + 500, 200 + s, `c${s}`));
+    a.add(fut(9100, 110, 'f2'));
+    a.add(cb(9500, 300, 'c9'));
+    const bars = a.closeUpTo(10);
+    // second t is futures-priced while the last futures trade at or before it is within 5 s of its end
+    expect(bars.map((b) => b.c)).toEqual([100, 100, 100, 100, 100, 205, 206, 207, 208, 110]);
+    expect(src).toEqual([['binance-fut', 0], ['all', 5], ['binance-fut', 9]]);
+    // no local clock involved: closing later changes nothing
+    expect(a.closeUpTo(10)).toEqual([]);
+  });
+
+  it('starts on all-venue prices until the first futures trade', () => {
+    const src: string[] = [];
+    const a = new BarAggregator({ priceVenue: 'binance-fut', staleMs: STALE, onPriceSource: (s) => void src.push(s) });
+    a.add(cb(100, 150, 'c1'));
+    a.add(fut(1100, 100, 'f1'));
+    expect(a.closeUpTo(2).map((b) => b.c)).toEqual([150, 100]);
+    expect(src).toEqual(['all', 'binance-fut']);
+  });
+});
+
 describe('BarAggregator', () => {
   it('aggregates buy/sell volume by taker side', () => {
     const a = new BarAggregator();
