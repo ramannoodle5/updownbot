@@ -4,7 +4,9 @@
 #   docker compose -f docker-compose.prod.yml --profile localdb up -d --build   # + Postgres on this server
 #   docker compose -f docker-compose.prod.yml --profile web up -d --build       # + the website (instead of Vercel)
 #
-# Every setting comes from ./.env (copy .env.example). Nothing here holds a secret.
+# Values come from ./.env (copy .env.example), which Compose reads for the ${...} substitutions below.
+# Each service gets only the variables it uses (the engine never sees Stripe keys; the web never
+# sees the GitHub token, VAPID private key or JWT secret). Nothing here holds a secret.
 name: dexup
 
 services:
@@ -36,8 +38,17 @@ services:
     image: dexup-engine
     restart: always
     init: true
-    env_file: .env
     environment:
+      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL in .env}
+      PUBLIC_MODE: ${PUBLIC_MODE:-false}
+      ADMIN_USER_IDS: ${ADMIN_USER_IDS:-}
+      PRIMARY_VENUES: ${PRIMARY_VENUES:-}
+      SUPABASE_JWT_SECRET: ${SUPABASE_JWT_SECRET:-}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      HASH_REPO: ${HASH_REPO:-}
+      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+      VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+      VAPID_SUBJECT: ${VAPID_SUBJECT:-}
       GATEWAY_PORT: "8080"
       HEALTH_PORT: "8081"
     expose: ["8080", "8081"]
@@ -92,7 +103,19 @@ services:
     image: dexup-web
     restart: always
     init: true
-    env_file: .env
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL in .env}
+      PUBLIC_MODE: ${PUBLIC_MODE:-false}
+      ADMIN_USER_IDS: ${ADMIN_USER_IDS:-}
+      NEXT_PUBLIC_SITE_URL: ${NEXT_PUBLIC_SITE_URL:-}
+      NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL:-}
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY:-}
+      NEXT_PUBLIC_LIVE_URL: ${NEXT_PUBLIC_LIVE_URL:-}
+      NEXT_PUBLIC_VAPID_PUBLIC_KEY: ${NEXT_PUBLIC_VAPID_PUBLIC_KEY:-}
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      STRIPE_PRICE_PRO_MONTHLY: ${STRIPE_PRICE_PRO_MONTHLY:-}
+      STRIPE_PRICE_PRO_YEARLY: ${STRIPE_PRICE_PRO_YEARLY:-}
     expose: ["3000"]
     depends_on:
       engine:

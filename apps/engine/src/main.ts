@@ -11,6 +11,7 @@ import { githubClient, startHashPublisher } from './hashPublisher.ts';
 import { ClobBooks } from './polymarket/clob.ts';
 import { marketOutcome, waitForMarket } from './polymarket/gamma.ts';
 import { ChainlinkTwap } from './polymarket/rtds.ts';
+import { startPruner } from './pruner.ts';
 import { Push, vapidFromEnv, webPushSend } from './push.ts';
 import { startResolver } from './resolver.ts';
 import { Runner, type RunnerHooks, type RunnerRepo } from './runner.ts';
@@ -158,6 +159,9 @@ async function main(): Promise<void> {
     github: GITHUB_TOKEN && HASH_REPO ? githubClient({ token: GITHUB_TOKEN, repo: HASH_REPO }) : null,
   });
 
+  // bars_1s would otherwise grow ~86k rows a day; the runner only warms from the last 5 h.
+  const pruner = startPruner({ prune: (cutoffSec) => repo.prune1s(db, cutoffSec) });
+
   const port = Number(process.env.HEALTH_PORT ?? 8081);
   const server = createServer((req, res) => {
     if (req.method === 'GET' && req.url?.split('?')[0] === '/healthz') {
@@ -203,6 +207,7 @@ async function main(): Promise<void> {
     server.close();
     resolver.stop();
     hashes.stop();
+    pruner.stop();
     await gateway.close();
     hub.stop();
     books.stop();

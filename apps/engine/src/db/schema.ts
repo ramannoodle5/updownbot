@@ -1,3 +1,11 @@
+/**
+ * DexUp's database schema (the web re-exports it). After changing it, run `npm run -w @dexup/engine db:generate`.
+ *
+ * Every new table needs row level security: add a custom migration (`npx drizzle-kit generate --custom`)
+ * with `ALTER TABLE <name> ENABLE ROW LEVEL SECURITY`. Supabase serves every `public` table through
+ * its Data API to anyone holding the (browser-visible) anon key unless RLS is on. The engine and web
+ * connect as the table owner, which RLS does not restrict. test/migrate.test.ts fails otherwise.
+ */
 import {
   boolean, date, doublePrecision, index, integer, jsonb, pgTable, primaryKey, serial, text, timestamp, uuid,
 } from 'drizzle-orm/pg-core';

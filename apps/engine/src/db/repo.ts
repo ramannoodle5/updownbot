@@ -85,9 +85,9 @@ export async function insertBar1m(db: Db, bar: BarRow): Promise<void> {
   await db.insert(bars1m).values(bar).onConflictDoNothing();
 }
 
-/** Prune 1s bars older than 7 days (called hourly). */
-export async function prune1s(db: Db, nowSec = Math.floor(Date.now() / 1000)): Promise<void> {
-  await db.delete(bars1s).where(lt(bars1s.t, nowSec - 7 * 86400));
+/** Deletes 1s bars with t < beforeSec (the engine's pruner calls this hourly). */
+export async function prune1s(db: Db, beforeSec: number): Promise<void> {
+  await db.delete(bars1s).where(lt(bars1s.t, beforeSec));
 }
 
 export async function calloutsForDay(db: Db, day: string, opts: { publicOnly: boolean }): Promise<CalloutRow[]> {

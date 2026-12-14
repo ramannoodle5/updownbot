@@ -64,7 +64,9 @@ Buy a domain (e.g. `dexup.app`). You will create two DNS records later:
 8. **Data API**: DexUp never uses Supabase's auto-generated REST API. The migrations turn on row level
    security for every table, which locks that API out. For belt and braces, you can also switch the
    Data API off (Project Settings → Data API → untick "Enable Data API") or remove `public` from the
-   exposed schemas.
+   exposed schemas. **If a developer ever adds a table**, its migration must also run
+   `ALTER TABLE <name> ENABLE ROW LEVEL SECURITY`. Otherwise anyone could read that table with the
+   public anon key. The test suite (`apps/engine/test/migrate.test.ts`) fails until they do.
 
 #### Supabase JWT signing (required setting, known limitation)
 
@@ -87,8 +89,16 @@ feed, and admins can't see paper-mode calls.
 On your own computer, from the repo folder (needs Node 24):
 
 ```sh
+# bash (macOS/Linux/Git Bash)
 npm ci
 DATABASE_URL='<session pooler string>' npm run db:migrate
+```
+
+```powershell
+# PowerShell (Windows)
+npm ci
+$env:DATABASE_URL = '<session pooler string>'; npm run db:migrate
+Remove-Item Env:DATABASE_URL   # so later commands don't hit production by accident
 ```
 
 You should see `[migrate] applied 3 migration(s)`. Running it again prints `database is up to date`.
@@ -158,7 +168,9 @@ server (`.env`, then restart the engine) and Vercel (then redeploy). `/admin` no
    cp .env.example .env && nano .env
    ```
    Fill in the SHARED and ENGINE sections. Set `LIVE_DOMAIN=live.dexup.app`, and
-   `DATABASE_URL=<session pooler string>`. Keep `PUBLIC_MODE=false`.
+   `DATABASE_URL=<session pooler string>`. Keep `PUBLIC_MODE=false`. The website's secrets (Stripe)
+   aren't needed on the server: `docker-compose.prod.yml` passes the engine only the variables it
+   uses.
 5. Start it:
    ```sh
    docker compose -f docker-compose.prod.yml up -d --build
@@ -313,22 +325,50 @@ shows the new model version. Each callout records the model version that made it
 
 ## 6. Backups
 
+DexUp's own data (callouts, results, bars, plans, push subscriptions, hashes and the migration history)
+lives in the `public` and `drizzle` schemas. Sign-in accounts live in Supabase's own `auth` schema,
+which Supabase's backups cover.
+
 - **Supabase**: paid plans take daily backups (Database → Backups). The free plan doesn't, so either
-  upgrade before launch or run your own dump.
-- **Your own dump** (works for Supabase and for `--profile localdb`). Run it on the server and keep
-  copies off the server too:
+  upgrade before launch or run your own dump (below). Do both if you can.
+- **Match `pg_dump` to the server's version.** `pg_dump` refuses to dump a newer Postgres than
+  itself. In Supabase → SQL Editor, run `select version();`. "PostgreSQL 17.x" means use the
+  `postgres:17` image, and "15.x" means `postgres:15`. **Default to `postgres:17`** if you're unsure,
+  because a newer `pg_dump` can dump older servers.
+- **Your own dump**: run it on the server and keep copies off the server too.
   ```sh
-  mkdir -p /opt/dexup-backups
-  # Supabase / any reachable database (use the session pooler string):
-  docker run --rm -e DATABASE_URL postgres:16 sh -c 'pg_dump "$DATABASE_URL" -Fc' \
+  mkdir -p /opt/dexup-backups && cd /opt/dexup
+  set -a && . ./.env && set +a        # loads DATABASE_URL (the session pooler string)
+  # Supabase. Use the image that matches your server's major version:
+  docker run --rm -e DATABASE_URL postgres:17 \
+    sh -c 'pg_dump "$DATABASE_URL" -Fc -n public -n drizzle --no-owner --no-privileges' \
     > /opt/dexup-backups/dexup-$(date +%F).dump
-  # Postgres on the server (--profile localdb):
-  dc exec -T postgres pg_dump -U dexup -Fc dexup > /opt/dexup-backups/dexup-$(date +%F).dump
+  # Or Postgres on the server (--profile localdb), which is always the matching version:
+  dc exec -T postgres pg_dump -U dexup -Fc -n public -n drizzle --no-owner --no-privileges dexup \
+    > /opt/dexup-backups/dexup-$(date +%F).dump
   ```
-  For a nightly backup, put the right line in `crontab -e`, e.g.
-  `30 3 * * * cd /opt/dexup && set -a && . ./.env && <the command>`, and delete dumps older than
-  30 days with `find /opt/dexup-backups -mtime +30 -delete`.
-- **Restore** into an empty database: `pg_restore --no-owner -d '<DATABASE_URL>' dexup-YYYY-MM-DD.dump`.
+  For a nightly backup, put the commands above in a script, e.g. `/opt/dexup/backup.sh`. Then add
+  this line with `crontab -e`:
+  `30 3 * * * /opt/dexup/backup.sh && find /opt/dexup-backups -mtime +30 -delete`.
+- **Restore** into the database in `DATABASE_URL`. `--clean --if-exists` replaces the existing
+  tables, so this also works on a database that isn't empty. Stop the engine first:
+  ```sh
+  dc stop engine
+  docker run --rm -i -e DATABASE_URL postgres:17 \
+    sh -c 'pg_restore --no-owner --no-privileges --clean --if-exists -d "$DATABASE_URL"' \
+    < /opt/dexup-backups/dexup-YYYY-MM-DD.dump
+  dc start engine
+  ```
+- **Test a restore once, before launch** (and again whenever you change how you back up). This
+  restores into a throwaway Postgres container, so production isn't touched:
+  ```sh
+  docker run -d --name restore-test -e POSTGRES_PASSWORD=test postgres:17 && sleep 5
+  docker exec -i restore-test pg_restore -U postgres -d postgres --no-owner --no-privileges --clean --if-exists \
+    < /opt/dexup-backups/dexup-YYYY-MM-DD.dump
+  docker exec restore-test psql -U postgres -c "select count(*), max(published_at) from callouts"
+  docker rm -f restore-test
+  ```
+  The count and the latest call should match what `/results` shows.
 - The callouts table is append-only: the database itself refuses to edit or delete a published
   call. The daily hashes on GitHub let anyone check that the record was never changed.
 
@@ -355,10 +395,9 @@ What to do:
    check status.polymarket.com.
 6. If you don't trust what's happening, flip the **kill switch** (section 3) and investigate calmly.
 
-The 1-second bars table (`bars_1s`) grows by roughly 86,400 rows a day. Keep an eye on the
-database size in Supabase (Database → Usage). Older 1-second bars can be removed safely
-(`DELETE FROM bars_1s WHERE t < extract(epoch from now() - interval '7 days')`). The chart only
-needs the last few days, and 1-minute bars are kept separately.
+Database size: the engine deletes 1-second bars older than 6 hours every hour by itself. 1-minute
+bars, callouts and results are kept for good. You can still check the size in Supabase
+(Database → Usage) now and then.
 
 ---
 
@@ -388,5 +427,7 @@ Don't turn on live Stripe keys until every box is ticked.
       keys and price ids are in Vercel. Make one real purchase with your own card, then refund it.
 - [ ] Supabase: your own SMTP for sign-in emails, the Redirect URLs set, the JWT key is HS256
       (section 1.2), and backups are on.
+- [ ] **A restore has been tested once** (section 6, "Test a restore once"): a real dump restored into
+      a throwaway database, with the callout count checked against `/results`.
 - [ ] The uptime monitor on `/healthz` alerts you, and you've tried the kill switch once.
 - [ ] Hashes are appearing daily in the GitHub repo, and the token's expiry is in your calendar.

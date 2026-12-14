@@ -4,7 +4,7 @@ import { eq, sql } from 'drizzle-orm';
 import { createDb, type Db } from '../src/db/client.ts';
 import {
   calloutsForDay, getKillSwitch, insertCallout, insertDailyHash, lastDailyHash, pendingCallouts, planFor,
-  calloutById, calloutEventList, setEngineHeartbeat, setFeedHealth, dailyHashesWithoutUrl, deletePushSubscription, insertEvent, pushTargets, recentBars1s, setDailyHashUrl, recentResults, resolveCallout, setEntryFill, upsertBars1s,
+  calloutById, calloutEventList, setEngineHeartbeat, setFeedHealth, dailyHashesWithoutUrl, deletePushSubscription, insertEvent, pushTargets, prune1s, recentBars1s, setDailyHashUrl, recentResults, resolveCallout, setEntryFill, upsertBars1s,
 } from '../src/db/repo.ts';
 import { engineState, profiles, pushSubscriptions } from '../src/db/schema.ts';
 
@@ -215,5 +215,12 @@ describe.skipIf(!process.env.DATABASE_URL)('repo', () => {
     const bar = (t: number) => ({ t, o: t, h: t, l: t, c: t, buyVol: 1, sellVol: 2 });
     await upsertBars1s(db, [bar(30), bar(10), bar(20)]);
     expect((await recentBars1s(db, 15)).map((b) => b.t)).toEqual([20, 30]);
+  });
+
+  it('prune1s deletes 1s bars older than the cutoff, keeps the rest', async () => {
+    const bar = (t: number) => ({ t, o: t, h: t, l: t, c: t, buyVol: 1, sellVol: 2 });
+    await upsertBars1s(db, [bar(10), bar(20), bar(30)]);
+    await prune1s(db, 20);
+    expect((await recentBars1s(db, 0)).map((b) => b.t)).toEqual([20, 30]);
   });
 });

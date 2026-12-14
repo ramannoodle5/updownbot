@@ -1,6 +1,13 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import postgres from 'postgres';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { runMigrations } from '../src/db/migrate.ts';
+import { MIGRATIONS_FOLDER, runMigrations } from '../src/db/migrate.ts';
+
+/** Every migration drizzle knows about (generated and custom). */
+const journalEntries = (JSON.parse(readFileSync(join(MIGRATIONS_FOLDER, 'meta/_journal.json'), 'utf8')) as {
+  entries: unknown[];
+}).entries.length;
 
 /** Same server as DATABASE_URL, but a database created (and dropped) by this test. */
 function withDatabase(url: string, name: string): string {
@@ -27,7 +34,8 @@ describe.skipIf(!process.env.DATABASE_URL)('runMigrations', () => {
 
   it('applies every migration to a fresh database, including the append-only trigger', async () => {
     const applied = await runMigrations(url, { log: () => {} });
-    expect(applied).toBe(3);
+    expect(journalEntries).toBeGreaterThanOrEqual(3);
+    expect(applied).toBe(journalEntries);
 
     const tables = await sql<{ tablename: string }[]>`
       SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename`;
@@ -43,10 +51,13 @@ describe.skipIf(!process.env.DATABASE_URL)('runMigrations', () => {
     await expect(sql`UPDATE callouts SET direction = 'DOWN' WHERE id = 'c1'`).rejects.toThrow(/append-only/);
   });
 
-  it('turns on row level security for every table (Supabase Data API exposure)', async () => {
-    const open = await sql<{ tablename: string }[]>`
-      SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND NOT rowsecurity`;
-    expect(open).toEqual([]);
+  // Supabase serves every public table through its Data API to anyone with the anon key unless RLS
+  // is on. A new table needs `ALTER TABLE … ENABLE ROW LEVEL SECURITY` in its migration, or this fails.
+  it('every public table has row level security enabled', async () => {
+    const tables = await sql<{ tablename: string; rowsecurity: boolean }[]>`
+      SELECT tablename, rowsecurity FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename`;
+    expect(tables.length).toBeGreaterThan(0);
+    expect(tables.filter((t) => !t.rowsecurity).map((t) => t.tablename)).toEqual([]);
   });
 
   it('is idempotent: a second run applies nothing and changes nothing', async () => {

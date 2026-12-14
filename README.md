@@ -47,14 +47,14 @@ npm ci
 
 # 1. Database: Postgres 16 on localhost:5433 (user/password/db: dexup)
 docker compose up -d
-cp .env.example .env            # the defaults work locally
+cp .env.example .env            # the defaults work locally (PowerShell: Copy-Item .env.example .env)
 npm run db:migrate              # creates tables, the append-only trigger and RLS (safe to re-run)
 
 # 2. Engine: gateway ws://localhost:8080/live, health http://localhost:8081/healthz
 npm run engine
 
 # 3. Website on http://localhost:3000 (Next.js reads apps/web/.env.local, not the root .env)
-cp .env.example apps/web/.env.local
+cp .env.example apps/web/.env.local     # PowerShell: Copy-Item .env.example apps/web/.env.local
 npm run web:dev
 ```
 
@@ -71,10 +71,21 @@ Notes:
 
 ```sh
 npm test                        # all unit tests (Vitest); database tests are skipped
-DATABASE_URL=postgres://dexup:dexup@localhost:5433/dexup npm test   # include database tests
 npm run typecheck               # every workspace + scripts
 npm run -w web e2e              # Playwright smoke tests for the website
 npx vitest run apps/engine/test/gateway.test.ts   # one file
+```
+
+Including the database tests (they need the local Postgres from `docker compose up -d`):
+
+```sh
+# bash / Git Bash
+DATABASE_URL=postgres://dexup:dexup@localhost:5433/dexup npm test
+```
+
+```powershell
+# PowerShell
+$env:DATABASE_URL = 'postgres://dexup:dexup@localhost:5433/dexup'; npm test
 ```
 
 ## Useful scripts
@@ -87,5 +98,11 @@ npx vitest run apps/engine/test/gateway.test.ts   # one file
 | `npm run smoke -- --gateway wss://live.<domain>/live --site https://<domain>` | Checks a deployment |
 | `npm run -w @dexup/backtest train -- --kind 5m` | Retrains a model (see `apps/backtest/README.md`) |
 | `npm run -w @dexup/engine db:generate` | Generates a migration after changing `apps/engine/src/db/schema.ts` |
+
+**Adding a database table?** Its migration must also enable row level security
+(`ALTER TABLE <name> ENABLE ROW LEVEL SECURITY`, in a custom migration:
+`npx drizzle-kit generate --custom` from `apps/engine`). Supabase serves every `public` table to
+anyone holding the browser's anon key unless RLS is on. `apps/engine/test/migrate.test.ts` fails for
+any table without it.
 
 Secrets come only from environment variables. Never commit `.env`.
