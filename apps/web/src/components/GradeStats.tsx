@@ -7,7 +7,7 @@ import { GradeBadge } from './ui/GradeBadge';
 import { Icon } from './ui/Icon';
 import { gradeBands } from '../lib/gate';
 
-/** "70%+", "64–70%", "58–64%": the shared grade table (both markets' calls are summed here). */
+/** "70%+", "64–70%", "58–64%": the spec grade bands. */
 function bandLabels(): Record<'A+' | 'A' | 'B', string> {
   const b = gradeBands();
   const p = (x: number) => Math.round(x * 100);

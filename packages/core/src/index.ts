@@ -12,6 +12,7 @@ export type { Indicator } from './indicators/registry';
 export { FEATURE_NAMES, computeVotes, buildFeatures, V0_MODEL, predictUp, predictRaw, parseModelSpec } from './model';
 export type { ModelSpec } from './model';
 export { evaluate, gradeOf, gradeRules } from './evaluate';
+export { GRADE_BANDS } from './bands';
 export type { Grade, Direction, Evaluation } from './evaluate';
 export { takerFee, worthIt, avgFill, minEdgeFor } from './market';
 export type { Level } from './market';

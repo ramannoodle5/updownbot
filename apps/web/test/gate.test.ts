@@ -67,13 +67,15 @@ describe('gate per market (5m and 15m have their own cutoffs)', () => {
     config.gradesByKind = saved;
   });
 
-  it('gradeBands reads the market grade table; gateStatus(rows, kind) only counts that market', () => {
+  it('gradeBands are the fixed spec bands whatever the market cutoffs; gateStatus(rows, kind) only counts that market', () => {
     config.gradesByKind = { '15m': { 'A+': { minP: 0.75, minAgree: 0.75 }, A: { minP: 0.68, minAgree: 0.66 }, B: { minP: 0.6, minAgree: 0.6 } } };
-    expect(gradeBands('15m')).toEqual({ 'A+': [0.75, 1], A: [0.68, 0.75], B: [0.6, 0.68] });
-    expect(gradeBands('5m')).toEqual(gradeBands());
+    const spec = { 'A+': [0.7, 1], A: [0.64, 0.7], B: [0.58, 0.64] };
+    expect(gradeBands('15m')).toEqual(spec);
+    expect(gradeBands('5m')).toEqual(spec);
+    expect(gradeBands()).toEqual(spec);
     const all = [...rows(110, 73, { kind: '5m' }), ...rows(20, 10, { kind: '15m' })];
     expect(gateStatus(all, '5m').A).toMatchObject({ n: 110, bandLow: 0.64, pass: true });
-    expect(gateStatus(all, '15m').A).toMatchObject({ n: 20, bandLow: 0.68, bandHigh: 0.75, pass: false });
+    expect(gateStatus(all, '15m').A).toMatchObject({ n: 20, bandLow: 0.64, bandHigh: 0.7, pass: false });
   });
 
   it('gateByMarket: each market on its own; all pass only when every grade of both passes', () => {

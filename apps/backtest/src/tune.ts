@@ -1,7 +1,8 @@
 import {
   type Direction,
-  FEATURE_NAMES,
   type GradeRule,
+  FEATURE_NAMES,
+  GRADE_BANDS,
   INDICATORS,
   type MarketKind,
   type ModelSpec,
@@ -35,7 +36,7 @@ export interface Thresholds {
 }
 
 /** Win-rate band of each shown grade (spec §5.4): what the grade means to a customer. */
-export const BANDS: Record<Shown, [lo: number, hi: number]> = { 'A+': [0.7, 1], A: [0.64, 0.7], B: [0.58, 0.64] };
+export const BANDS: Record<Shown, readonly [lo: number, hi: number]> = GRADE_BANDS;
 /** Minimum calls per week per market. */
 export const MIN_CALLS_PER_WEEK = 30;
 /** Minimum win rate of all shown (B or better) calls. */
@@ -292,7 +293,7 @@ function fitUpperGrades(
     td++;
     if (c.outcome === c.direction) tw++;
   }
-  const ok = (w: number, d: number, band: [number, number]) => {
+  const ok = (w: number, d: number, band: readonly [number, number]) => {
     if (d < MIN_GRADE_CALLS) return false;
     const r = w / d;
     return r >= band[0] && (!strict || band[1] >= 1 || r < band[1]);

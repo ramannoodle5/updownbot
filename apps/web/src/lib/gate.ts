@@ -1,4 +1,4 @@
-import { config, gradeRules, type MarketKind } from '@dexup/core';
+import { config, GRADE_BANDS, type MarketKind } from '@dexup/core';
 import { SHOWN_GRADES, type ShownGrade } from './stats';
 
 /** z for a two-sided 90% interval. */
@@ -21,12 +21,11 @@ export function wilson(k: number, n: number, z = Z90): [number, number] {
 export const MARKETS: readonly MarketKind[] = ['5m', '15m'];
 
 /**
- * Win-rate band each grade must land in, from the market's grade cutoffs (core gradeRules): with the
- * shared table A+ [0.70, 1], A [0.64, 0.70], B [0.58, 0.64]. No kind: the shared table.
+ * Win-rate band each grade must land in: the fixed spec bands (core GRADE_BANDS), the same for both
+ * markets. The kind is kept so callers stay per-market; the bands do not depend on it.
  */
-export function gradeBands(kind?: MarketKind): Record<ShownGrade, [number, number]> {
-  const g = gradeRules(kind);
-  return { 'A+': [g['A+'].minP, 1], A: [g.A.minP, g['A+'].minP], B: [g.B.minP, g.A.minP] };
+export function gradeBands(_kind?: MarketKind): Record<ShownGrade, readonly [number, number]> {
+  return GRADE_BANDS;
 }
 
 export interface GateRow {
