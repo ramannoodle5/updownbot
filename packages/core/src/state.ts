@@ -1,6 +1,6 @@
 import config from './config';
 import type { Direction, Evaluation, Grade } from './evaluate';
-import { worthIt } from './market';
+import { takerFee, worthIt } from './market';
 import type { MarketWindow } from './types';
 
 export interface TickInput {
@@ -131,7 +131,7 @@ export function stepWindow(
   const ptb = state.priceToBeat;
   if (ptb === null) return { state, events };
 
-  const wi = worthIt(ev.p, ask);
+  const wi = worthIt(ev.p, ask, takerFee, w.kind); // the market's own minEdge
   if (!wi.pass) {
     emitHidden(state, events, ev, ask > config.maxAsk ? 'maxAsk' : 'edge', now);
     return { state, events };

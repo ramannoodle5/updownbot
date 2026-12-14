@@ -61,5 +61,7 @@ export function evaluate(ctx: FeatureContext, spec: ModelSpec): Evaluation {
     .slice(0, 3)
     .map(({ i }) => (direction === 'UP' ? i.reasonUp : i.reasonDown));
 
-  return { pUp, direction, p, agree, total: INDICATORS.length, grade: gradeOf(p, agree / INDICATORS.length), reasons, votes };
+  // Graded with the cutoffs of the window's own market (5m and 15m are tuned separately).
+  const grade = gradeOf(p, agree / INDICATORS.length, ctx.window.kind);
+  return { pUp, direction, p, agree, total: INDICATORS.length, grade, reasons, votes };
 }
