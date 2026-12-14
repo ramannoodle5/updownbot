@@ -7,10 +7,24 @@ import { atr } from './ta';
  */
 export const WARMUP_GATE = { min1s: 900, minTraded1s: 600, min1m: 60 } as const;
 
+export interface WarmupProgress {
+  /**
+   * min(traded 1s bars of the newest 900, 1s bars − 300), clamped to [0, need1s]: it reaches need1s
+   * (600) exactly when both 1s conditions hold (≥ 900 bars, ≥ 600 of them traded).
+   */
+  bars1s: number;
+  need1s: number;
+  /** 1m bars with a taker split, clamped to need1m. */
+  bars1m: number;
+  need1m: number;
+}
+
 export interface WarmupStatus {
   ready: boolean;
   /** What is still short, e.g. "1s bars 300/900" (empty when ready). */
   missing: string[];
+  /** Progress for the warm-up meter (the scan's `warmup` field). */
+  progress: WarmupProgress;
 }
 
 /**
@@ -29,5 +43,12 @@ export function warmupStatus(ctx: FeatureContext): WarmupStatus {
   if (n1m < g.min1m) missing.push(`1m bars ${n1m}/${g.min1m}`);
   const a = atr(ctx.bars1m, 14).at(-1);
   if (a === undefined || !Number.isFinite(a) || a <= 0) missing.push('ATR');
-  return { ready: missing.length === 0, missing };
+  const need1s = g.minTraded1s;
+  const progress: WarmupProgress = {
+    bars1s: Math.max(0, Math.min(need1s, traded, n1s - (g.min1s - g.minTraded1s))),
+    need1s,
+    bars1m: Math.min(g.min1m, n1m),
+    need1m: g.min1m,
+  };
+  return { ready: missing.length === 0, missing, progress };
 }

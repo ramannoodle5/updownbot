@@ -120,6 +120,17 @@ describe('BarAggregator', () => {
     expect(a.closeUpTo(3)[0]!.trades).toBe(0);
   });
 
+  it('a late trade delivered again is counted late once', () => {
+    const a = new BarAggregator();
+    a.add(tr(0, 100, 1, 'buy', '1'));
+    a.closeUpTo(2);
+    a.add(tr(500, 100, 1, 'buy', '2'));
+    a.add(tr(500, 100, 1, 'buy', '2'));
+    a.add(tr(1500, 100, 1, 'buy', '3'));
+    a.add(tr(1500, 100, 1, 'buy', '3'));
+    expect(a.lateCount).toBe(2);
+  });
+
   it('big trade', () => {
     const a = new BarAggregator();
     a.add(tr(0, 100000, 2.5, 'buy', '1')); // 250000

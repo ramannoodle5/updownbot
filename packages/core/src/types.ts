@@ -20,6 +20,11 @@ export interface Trade {
   size: number;
   /** taker side */
   side: 'buy' | 'sell';
+  /**
+   * A history replay (Coinbase's snapshot on (re)connect), not a live print. Aggregated and deduped
+   * like any trade, but never counted toward the late-trade ratio: its seconds are usually closed.
+   */
+  replay?: boolean;
 }
 
 export interface Bar {

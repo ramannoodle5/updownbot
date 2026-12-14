@@ -61,11 +61,12 @@ export class BarAggregator {
     const key = `${trade.venue}:${trade.id}`;
     if (this.seen.has(key)) return;
     const sec = Math.floor(trade.tsMs / 1000);
+    // Recorded before the late check, so a late trade delivered again (a replay) is counted once.
+    this.seen.set(key, sec);
     if (this.nextSec !== null && sec < this.nextSec) {
       this.lateCount++;
       return;
     }
-    this.seen.set(key, sec);
     if (this.nextSec === null) this.nextSec = sec;
 
     if (trade.venue === this.opts.priceVenue) {
