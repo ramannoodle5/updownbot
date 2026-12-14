@@ -11,9 +11,9 @@ export { INDICATORS } from './indicators/registry';
 export type { Indicator } from './indicators/registry';
 export { FEATURE_NAMES, computeVotes, buildFeatures, V0_MODEL, predictUp, predictRaw, parseModelSpec } from './model';
 export type { ModelSpec } from './model';
-export { evaluate, gradeOf } from './evaluate';
+export { evaluate, gradeOf, gradeRules } from './evaluate';
 export type { Grade, Direction, Evaluation } from './evaluate';
-export { takerFee, worthIt, avgFill } from './market';
+export { takerFee, worthIt, avgFill, minEdgeFor } from './market';
 export type { Level } from './market';
 export { initWindow, stepWindow } from './state';
 export type {

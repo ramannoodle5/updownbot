@@ -21,8 +21,13 @@ export interface Evaluation {
 const GROUP_SIZE: Record<string, number> = {};
 for (const i of INDICATORS) GROUP_SIZE[i.group] = (GROUP_SIZE[i.group] ?? 0) + 1;
 
-export function gradeOf(p: number, agreeFrac: number): Grade {
-  const g = config.grades;
+/** Grade cutoffs for a market (per-market override, else the shared table). */
+export function gradeRules(kind?: '5m' | '15m'): Record<'A+' | 'A' | 'B', { minP: number; minAgree: number }> {
+  return (kind && config.gradesByKind[kind]) || config.grades;
+}
+
+export function gradeOf(p: number, agreeFrac: number, kind?: '5m' | '15m'): Grade {
+  const g = gradeRules(kind);
   if (p >= g['A+'].minP && agreeFrac >= g['A+'].minAgree) return 'A+';
   if (p >= g.A.minP && agreeFrac >= g.A.minAgree) return 'A';
   if (p >= g.B.minP && agreeFrac >= g.B.minAgree) return 'B';

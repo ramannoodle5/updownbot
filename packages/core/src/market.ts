@@ -13,16 +13,23 @@ export function takerFee(price: number): number {
   return m.takerRate * price * (1 - price);
 }
 
+/** The worth-it edge for a market (per-market override, else the shared minEdge). */
+export function minEdgeFor(kind?: '5m' | '15m'): number {
+  return (kind && config.minEdgeByKind[kind]) ?? config.minEdge;
+}
+
 /** edge = p − ask − fee; passes when edge ≥ minEdge and ask ≤ maxAsk. maxPrice ≤ maxAsk. */
 export function worthIt(
   p: number,
   ask: number,
   fee: (price: number) => number = takerFee,
+  kind?: '5m' | '15m',
 ): { edge: number; maxPrice: number; pass: boolean } {
   const feeAmt = fee(ask);
   const edge = p - ask - feeAmt;
-  const maxPrice = Math.min(config.maxAsk, p - feeAmt - config.minEdge);
-  return { edge, maxPrice, pass: ask <= config.maxAsk && edge >= config.minEdge - 1e-9 };
+  const minEdge = minEdgeFor(kind);
+  const maxPrice = Math.min(config.maxAsk, p - feeAmt - minEdge);
+  return { edge, maxPrice, pass: ask <= config.maxAsk && edge >= minEdge - 1e-9 };
 }
 
 /** Average price of a market buy of `usd` dollars walking asks ascending; null if depth is too thin. */
