@@ -1,10 +1,23 @@
 import { describe, expect, it } from 'vitest';
+import config from '../src/config';
 import { avgFill, takerFee, worthIt } from '../src/market';
 
 describe('takerFee', () => {
   it('follows 0.05 * p * (1 - p)', () => {
     expect(takerFee(0.5)).toBeCloseTo(0.0125, 10);
     expect(takerFee(0.05)).toBeCloseTo(0.002375, 10);
+  });
+});
+
+describe('takerFee none', () => {
+  it('is zero when the fee model is none', () => {
+    const saved = config.feeModel;
+    config.feeModel = { kind: 'none' };
+    try {
+      expect(takerFee(0.5)).toBe(0);
+    } finally {
+      config.feeModel = saved;
+    }
   });
 });
 

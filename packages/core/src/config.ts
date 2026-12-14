@@ -20,6 +20,10 @@ const config = {
     A: { minP: 0.64, minAgree: 0.62 },
     B: { minP: 0.58, minAgree: 0.55 },
   } as Record<'A+' | 'A' | 'B', GradeRule>,
+  /** Below this win probability a call is graded D (logged, never shown). */
+  dCutoffP: 0.52,
+  /** Minimum |vote| for an indicator to count as agreeing. */
+  minVoteAbs: 0.1,
   bigTradeUsd: 250000,
   /** Only implemented venue; setting exists so Polymarket US can be added (§6.4). */
   venue: 'polymarket-intl' as 'polymarket-intl',
