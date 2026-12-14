@@ -26,6 +26,8 @@ export interface HashPublisherDeps {
   /** Public callouts published on this UTC day. */
   calloutsForDay(day: string): Promise<CalloutRow[]>;
   insertDailyHash(row: DailyHashRow): Promise<void>;
+  /** Stored days whose GitHub commit has not succeeded yet, oldest first. */
+  unpublishedHashes(): Promise<DailyHashRow[]>;
   setDailyHashUrl(day: string, url: string): Promise<void>;
   /** Null when GITHUB_TOKEN or HASH_REPO is unset: hashes are stored in the DB only. */
   github: GithubClient | null;
@@ -35,16 +37,20 @@ export interface HashPublisherDeps {
   log?: (msg: string) => void;
 }
 
-/** Fields fixed after the outcome is known; the hash covers each call as published. */
-const OUTCOME_FIELDS = ['outcome', 'resolvedAt', 'pnlUsd'] as const;
+/**
+ * The exact callout fields a day's hash covers (see apps/engine/HASHES.md). Fixed forever: a
+ * new column must never change an old day's hash. It is the call as published plus its 10 s
+ * entry fill (set once, seconds after publishing); outcome, resolvedAt and pnlUsd are left out,
+ * so a call still pending at 00:05 UTC hashes the same as once it settles.
+ */
+export const HASHED_FIELDS = [
+  'id', 'kind', 'slug', 'windowStart', 'windowEnd', 'publishedAt', 'direction', 'grade', 'p', 'agree', 'reasons',
+  'askAtPublish', 'maxPrice', 'edge', 'priceToBeat', 'modelVersion', 'votes', 'public', 'entryFill', 'entryFillAt',
+] as const satisfies readonly (keyof CalloutRow)[];
 
-/** Rows as hashed: every column except the outcome fields. Date columns stay Date objects. */
+/** Rows as hashed: only HASHED_FIELDS. Date columns stay Date objects (canonicalJSON → ISO-8601). */
 export function hashRows(rows: CalloutRow[]): object[] {
-  return rows.map((r) => {
-    const copy: Record<string, unknown> = { ...r };
-    for (const k of OUTCOME_FIELDS) delete copy[k];
-    return copy;
-  });
+  return rows.map((r) => Object.fromEntries(HASHED_FIELDS.map((k) => [k, r[k]])));
 }
 
 export function dayFile(hash: string, prev: string, count: number): string {
@@ -96,8 +102,8 @@ export function startHashPublisher(deps: HashPublisherDeps): { publishDue(): Pro
     if (running) return;
     running = true;
     try {
+      for (const row of await deps.unpublishedHashes()) await commit(row);
       const last = await deps.lastDailyHash();
-      if (last && last.githubUrl === null) await commit(last);
       const target = dueDay(nowMs());
       let prev = last?.hash ?? GENESIS;
       for (let day = last ? nextDay(last.day) : target; day <= target; day = nextDay(day)) {

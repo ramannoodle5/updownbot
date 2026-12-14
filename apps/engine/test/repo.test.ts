@@ -4,7 +4,7 @@ import { sql } from 'drizzle-orm';
 import { createDb, type Db } from '../src/db/client.ts';
 import {
   calloutsForDay, getKillSwitch, insertCallout, insertDailyHash, lastDailyHash, pendingCallouts, planFor,
-  calloutById, deletePushSubscription, pushTargets, recentBars1s, setDailyHashUrl, recentResults, resolveCallout, setEntryFill, upsertBars1s,
+  calloutById, calloutEventTypes, dailyHashesWithoutUrl, deletePushSubscription, insertEvent, pushTargets, recentBars1s, setDailyHashUrl, recentResults, resolveCallout, setEntryFill, upsertBars1s,
 } from '../src/db/repo.ts';
 import { engineState, profiles, pushSubscriptions } from '../src/db/schema.ts';
 
@@ -170,6 +170,22 @@ describe.skipIf(!process.env.DATABASE_URL)('repo', () => {
     ]);
     await deletePushSubscription(db, 'e2');
     expect((await pushTargets(db, now)).map((t) => t.endpoint)).toEqual(['e1', 'e3']);
+  });
+
+  it('calloutEventTypes lists recorded alert types once each', async () => {
+    const at = new Date(1_800_000_100_000);
+    expect(await calloutEventTypes(db, 'c1')).toEqual([]);
+    await insertEvent(db, 'c1', 'WARNING', at, 0.4);
+    await insertEvent(db, 'c1', 'WARNING', at, 0.3);
+    await insertEvent(db, 'c2', 'LOCK_IN', at, 0.91);
+    expect(await calloutEventTypes(db, 'c1')).toEqual(['WARNING']);
+  });
+
+  it('dailyHashesWithoutUrl lists uncommitted days, oldest first', async () => {
+    await insertDailyHash(db, { day: '2027-01-16', prevHash: 'a', hash: 'b', count: 0 });
+    await insertDailyHash(db, { day: '2027-01-14', prevHash: 'g', hash: 'a', count: 0 });
+    await insertDailyHash(db, { day: '2027-01-15', prevHash: 'a', hash: 'x', count: 0, githubUrl: 'u' });
+    expect((await dailyHashesWithoutUrl(db)).map((r) => r.day)).toEqual(['2027-01-14', '2027-01-16']);
   });
 
   it('recentBars1s returns bars since t, oldest first', async () => {

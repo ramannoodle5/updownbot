@@ -7,7 +7,9 @@ import { makeBars } from '../../../packages/core/test/fixtures.ts';
 import { Bus, type LiveMessage } from '../src/bus.ts';
 import type { FeedHubEvents } from '../src/feeds/hub.ts';
 import type { MarketTokens } from '../src/polymarket/gamma.ts';
+import type { CalloutRow } from '../src/db/repo.ts';
 import { Runner, type RunnerRepo } from '../src/runner.ts';
+import { calloutRow } from './fixtures/calloutRow.ts';
 
 const T0 = 1_765_584_000; // multiple of 900: both 5m and 15m windows open at T0 + 3600
 const OPEN = T0 + 3600;
@@ -46,12 +48,22 @@ function barTrades(b: Bar, seq: { n: number }): Trade[] {
 
 type Call = { fn: string; args: unknown[] };
 
-function fakeRepo(opts: { killSwitch?: boolean; failAll?: boolean } = {}) {
+interface RepoOpts {
+  killSwitch?: boolean;
+  failAll?: boolean;
+  /** Only these functions fail. */
+  fail?: string[];
+  /** Row returned by calloutById (a call already on record for that slug). */
+  existing?: CalloutRow | null;
+  existingEvents?: ('WARNING' | 'LOCK_IN')[];
+}
+
+function fakeRepo(opts: RepoOpts = {}) {
   const calls: Call[] = [];
-  const rec = <T>(fn: string, ret: T) => async (...args: unknown[]): Promise<T> => {
+  const rec = <T>(fn: string, ret: T | ((...a: unknown[]) => T)) => async (...args: unknown[]): Promise<T> => {
     calls.push({ fn, args });
-    if (opts.failAll) throw new Error('db down');
-    return ret;
+    if (opts.failAll || opts.fail?.includes(fn)) throw new Error('db down');
+    return typeof ret === 'function' ? (ret as (...a: unknown[]) => T)(...args) : ret;
   };
   const repo: RunnerRepo = {
     insertCallout: rec('insertCallout', undefined),
@@ -62,18 +74,20 @@ function fakeRepo(opts: { killSwitch?: boolean; failAll?: boolean } = {}) {
     insertBar1m: rec('insertBar1m', undefined),
     getKillSwitch: rec('getKillSwitch', opts.killSwitch ?? false),
     recentBars1s: rec('recentBars1s', []),
+    calloutById: rec('calloutById', (id) => (opts.existing && opts.existing.id === id ? opts.existing : null)),
+    calloutEventTypes: rec('calloutEventTypes', opts.existingEvents ?? []),
   };
   const of = (fn: string) => calls.filter((c) => c.fn === fn).map((c) => c.args);
   return { repo, calls, of };
 }
 
-function fakeBooks(asks: Level[]) {
+function fakeBooks(asks: Level[], bid = 0.48) {
   const tracked: string[][] = [];
   return {
     tracked,
     track: (ids: string[]) => void tracked.push([...ids]),
     bestAsk: () => asks[0]?.[0] ?? null,
-    bestBid: () => 0.48,
+    bestBid: () => bid,
     asks: () => asks,
   };
 }
@@ -81,23 +95,27 @@ function fakeBooks(asks: Level[]) {
 const tokensFor = (w: MarketWindow): MarketTokens => ({ slug: w.slug, upTokenId: `${w.slug}-up`, downTokenId: `${w.slug}-down` });
 
 function setup(opts: {
-  publicMode?: string;
+  publicMode?: boolean;
   killSwitch?: boolean;
   failDb?: boolean;
+  repo?: RepoOpts;
   chainlink?: (tsSec: number) => number | null;
   asks?: Level[];
+  bid?: number;
 } = {}) {
   const hub = new EventEmitter<FeedHubEvents>();
   const bus = new Bus();
   const msgs: LiveMessage[] = [];
   bus.on('message', (m) => msgs.push(m));
-  const db = fakeRepo({ killSwitch: opts.killSwitch, failAll: opts.failDb });
-  const books = fakeBooks(opts.asks ?? [[0.5, 1000]]);
+  const db = fakeRepo({ killSwitch: opts.killSwitch, failAll: opts.failDb, ...opts.repo });
+  const books = fakeBooks(opts.asks ?? [[0.5, 1000]], opts.bid);
   const scheduled: { fn: () => void; ms: number }[] = [];
   const waits: { window: MarketWindow; signal: AbortSignal }[] = [];
   const logs: string[] = [];
   const entryFills: [string, number][] = [];
   const onCallout: [PublishedCall, string][] = [];
+  const onResume: [PublishedCall, string, number | null][] = [];
+  const onEvent: [string, string, number][] = [];
   let clockSec = 0;
   const runner = new Runner({
     hub,
@@ -110,7 +128,7 @@ function setup(opts: {
     },
     repo: db.repo,
     bus,
-    publicMode: opts.publicMode,
+    publicMode: opts.publicMode ?? false,
     model: (kind) => V0_MODEL(kind),
     schedule: (fn, ms) => void scheduled.push({ fn, ms }),
     nowMs: () => clockSec * 1000,
@@ -118,6 +136,8 @@ function setup(opts: {
     hooks: {
       onCallout: (call, ctx) => void onCallout.push([call, ctx.tokenId]),
       onEntryFill: (id, price) => void entryFills.push([id, price]),
+      onResume: (call, ctx, entryFill) => void onResume.push([call, ctx.tokenId, entryFill]),
+      onEvent: (id, type, value) => void onEvent.push([id, type, value]),
     },
   });
   const seq = { n: 0 };
@@ -139,12 +159,15 @@ function setup(opts: {
   };
   const callouts = () => msgs.filter((m): m is Extract<LiveMessage, { t: 'callout' }> => m.t === 'callout').map((m) => m.call);
   const fiveMinCalled = () => callouts().some((c) => c.window.kind === '5m');
-  return { runner, hub, bus, msgs, db, books, scheduled, waits, logs, entryFills, onCallout, feed, play, callouts, fiveMinCalled };
+  return {
+    runner, hub, bus, msgs, db, books, scheduled, waits, logs, entryFills, onCallout, onResume, onEvent, feed, play,
+    callouts, fiveMinCalled,
+  };
 }
 
 describe('Runner', () => {
   it('publishes one callout in a strong window and persists it', async () => {
-    for (const publicMode of ['false', 'true', undefined]) {
+    for (const publicMode of [false, true]) {
       const r = setup({ publicMode });
       await r.play(strongUptrend(), OPEN, OPEN + 240);
       const calls5 = r.callouts().filter((c) => c.window.kind === '5m');
@@ -158,8 +181,8 @@ describe('Runner', () => {
       const inserted = r.db.of('insertCallout');
       expect(inserted.map(([c]) => (c as PublishedCall).id)).toEqual(r.callouts().map((c) => c.id));
       expect(new Set(inserted.map(([c]) => (c as PublishedCall).id)).size).toBe(inserted.length);
-      for (const [, isPublic] of inserted) expect(isPublic).toBe(publicMode === 'true');
-      for (const m of r.msgs) if (m.t === 'callout') expect(m.public).toBe(publicMode === 'true');
+      for (const [, isPublic] of inserted) expect(isPublic).toBe(publicMode);
+      for (const m of r.msgs) if (m.t === 'callout') expect(m.public).toBe(publicMode);
 
       expect(r.onCallout.find(([c]) => c.id === call.id)?.[1]).toBe(`${call.window.slug}-up`);
       r.runner.stop();
@@ -183,6 +206,18 @@ describe('Runner', () => {
     expect(fill[2]).toBeInstanceOf(Date);
     expect(r.entryFills).toContainEqual([call.id, fill[1]]);
     r.runner.stop();
+  });
+
+  it('onEntryFill fires only when the fill was stored', async () => {
+    for (const repo of [{ fail: ['setEntryFill'] }, {}] as RepoOpts[]) {
+      const r = setup({ repo });
+      if (!repo.fail) r.db.repo.setEntryFill = async () => false; // already set
+      await r.play(strongUptrend(), OPEN, OPEN + 240, r.fiveMinCalled);
+      for (const s of r.scheduled) s.fn();
+      await r.runner.flush();
+      expect(r.entryFills).toEqual([]);
+      r.runner.stop();
+    }
   });
 
   it('thin book at entry time records no fill', async () => {
@@ -291,8 +326,72 @@ describe('Runner', () => {
     expect(r.callouts()).toEqual([]);
     r.runner.stop();
   });
+  it('kill switch fails closed until the first successful read', async () => {
+    const r = setup({ repo: { fail: ['getKillSwitch'] } });
+    await r.play(strongUptrend(), OPEN, OPEN + 120);
+    expect(r.callouts()).toEqual([]);
+    expect(r.logs.some((l) => /getKillSwitch failed \(keeping on\)/.test(l))).toBe(true);
+
+    const ok = setup();
+    let reads = 0;
+    ok.db.repo.getKillSwitch = async () => {
+      if (++reads <= 2) throw new Error('db down');
+      return false;
+    };
+    await ok.play(strongUptrend(), OPEN, OPEN + 240, ok.fiveMinCalled);
+    expect(ok.callouts()[0]!.publishedSec).toBeGreaterThanOrEqual(OPEN + 10); // third read is at OPEN + 10
+    r.runner.stop();
+    ok.runner.stop();
+  });
+
+  it('a call that failed to persist never emits WARNING/LOCK_IN', async () => {
+    const control = setup({ bid: 0.95 });
+    await control.play(strongUptrend(), OPEN, OPEN + 240, () => control.msgs.some((m) => m.t === 'event'));
+    expect(control.msgs.find((m) => m.t === 'event')).toMatchObject({ type: 'LOCK_IN', value: 0.95 });
+
+    const r = setup({ bid: 0.95, repo: { fail: ['insertCallout'] } });
+    await r.play(strongUptrend(), OPEN, OPEN + 240);
+    expect(r.db.of('insertCallout').length).toBeGreaterThan(0);
+    expect(r.callouts()).toEqual([]);
+    expect(r.msgs.filter((m) => m.t === 'event')).toEqual([]);
+    expect(r.db.of('insertEvent')).toEqual([]);
+    expect(r.onEvent).toEqual([]);
+    expect(r.runner.snapshotState().calls).toEqual([]);
+    control.runner.stop();
+    r.runner.stop();
+  });
+
+  it('restart mid-window resumes the call on record (warnings, snapshot, scalps), never a second call', async () => {
+    const slug = `btc-updown-5m-${OPEN}`;
+    const existing = calloutRow({
+      id: slug, slug, kind: '5m', windowStart: OPEN, windowEnd: OPEN + 300, direction: 'DOWN',
+      publishedAt: new Date((OPEN + 10) * 1000), priceToBeat: 99_999, entryFill: 0.47, public: true,
+    });
+    const r = setup({ publicMode: false, repo: { existing } });
+    await r.play(strongUptrend(), OPEN + 30, OPEN + 60);
+    expect(r.db.of('calloutById').map(([id]) => id)).toContain(slug);
+    expect(r.db.of('insertCallout').filter(([c]) => (c as PublishedCall).id === slug)).toEqual([]);
+    // The strong uptrend is against the resumed DOWN call: one warning for the real call.
+    const warnings = r.msgs.filter((m) => m.t === 'event' && m.callId === slug);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatchObject({ type: 'WARNING' });
+    expect(r.db.of('insertEvent').map(([id, type]) => [id, type])).toEqual([[slug, 'WARNING']]);
+    const snap = r.runner.snapshotState().calls.find((c) => c.call.id === slug)!;
+    expect(snap.public).toBe(true); // as recorded, not the current PUBLIC_MODE
+    expect(snap.call).toMatchObject({ direction: 'DOWN', publishedSec: OPEN + 10, priceToBeat: 99_999, p: existing.p });
+    expect(r.onResume).toEqual([[snap.call, `${slug}-down`, 0.47]]);
+    expect(r.onCallout.filter(([c]) => c.id === slug)).toEqual([]);
+    r.runner.stop();
+
+    // Already warned before the restart: not warned again.
+    const again = setup({ repo: { existing, existingEvents: ['WARNING'] } });
+    await again.play(strongUptrend(), OPEN + 30, OPEN + 60);
+    expect(again.msgs.filter((m) => m.t === 'event')).toEqual([]);
+    again.runner.stop();
+  });
+
   it('snapshotState: windows, the published call, last 900 1s and 300 1m bars; onTick after each tick', async () => {
-    const r = setup({ publicMode: 'true' });
+    const r = setup({ publicMode: true });
     const ticks: number[] = [];
     (r.runner as unknown as { hooks: { onTick: (s: number) => void } }).hooks.onTick = (s) => void ticks.push(s);
     await r.play(strongUptrend(), OPEN, OPEN + 240, r.fiveMinCalled);

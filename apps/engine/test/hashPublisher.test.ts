@@ -2,7 +2,7 @@ import { dayHash } from '@dexup/core/node';
 import { describe, expect, it } from 'vitest';
 import type { CalloutRow } from '../src/db/repo.ts';
 import {
-  type DailyHashRow, type GithubClient, dayFile, githubClient, hashRows, msUntilNextRun, startHashPublisher,
+  type DailyHashRow, type GithubClient, HASHED_FIELDS, dayFile, githubClient, hashRows, msUntilNextRun, startHashPublisher,
 } from '../src/hashPublisher.ts';
 import { calloutRow } from './fixtures/calloutRow.ts';
 
@@ -20,6 +20,7 @@ function setup(opts: { last: DailyHashRow | null; nowIso: string; github?: Githu
   const puts: [string, string, string][] = [];
   const logs: string[] = [];
   let last = opts.last;
+  const stored: DailyHashRow[] = opts.last ? [opts.last] : [];
   const github: GithubClient | null =
     opts.github === undefined
       ? {
@@ -34,10 +35,13 @@ function setup(opts: { last: DailyHashRow | null; nowIso: string; github?: Githu
     calloutsForDay: async (day) => days[day] ?? [],
     insertDailyHash: async (row) => {
       inserted.push(row);
+      stored.push({ ...row });
       last = row;
     },
+    unpublishedHashes: async () => stored.filter((r) => r.githubUrl === null),
     setDailyHashUrl: async (day, url) => {
       urls.push([day, url]);
+      for (const r of stored) if (r.day === day) r.githubUrl = url;
       if (last?.day === day) last = { ...last, githubUrl: url };
     },
     github,
@@ -47,6 +51,9 @@ function setup(opts: { last: DailyHashRow | null; nowIso: string; github?: Githu
   });
   return { pub, days, inserted, urls, puts, logs };
 }
+
+/** dayHash('GENESIS', hashRows([calloutRow()])); also reproduced independently with Python per HASHES.md. Must never change. */
+const PINNED_HASH = '8904c81b8b78cede4035089767505a434dc512e5ddadfdfcbae384c92467e469';
 
 const last13: DailyHashRow = { day: '2026-12-13', prevHash: 'h12', hash: 'h13', count: 1, githubUrl: 'u13' };
 
@@ -63,6 +70,19 @@ describe('hashPublisher', () => {
 
     await s.pub.publishDue(); // idempotent
     expect(s.inserted).toHaveLength(1);
+  });
+
+  it('hashes exactly the documented field list, so schema changes cannot alter old hashes', () => {
+    expect(HASHED_FIELDS).toEqual([
+      'id', 'kind', 'slug', 'windowStart', 'windowEnd', 'publishedAt', 'direction', 'grade', 'p', 'agree', 'reasons',
+      'askAtPublish', 'maxPrice', 'edge', 'priceToBeat', 'modelVersion', 'votes', 'public', 'entryFill', 'entryFillAt',
+    ]);
+    const row = calloutRow();
+    expect(Object.keys(hashRows([row])[0]!).sort()).toEqual([...HASHED_FIELDS].sort());
+    const withNewColumn = { ...row, someFutureColumn: 'x' } as CalloutRow;
+    expect(dayHash('p', hashRows([withNewColumn]))).toBe(dayHash('p', hashRows([row])));
+    // Pinned value: changing the field list or canonical form breaks this on purpose.
+    expect(dayHash('GENESIS', hashRows([row]))).toBe(PINNED_HASH);
   });
 
   it('the hash covers calls as published, not their outcomes', () => {
@@ -90,6 +110,26 @@ describe('hashPublisher', () => {
     await s.pub.publishDue();
     expect(s.inserted.map((r) => [r.day, r.count])).toEqual([['2026-12-13', 0], ['2026-12-14', 2]]);
     expect(s.inserted[1]!.prevHash).toBe(s.inserted[0]!.hash);
+  });
+
+  it('retries the GitHub commit for every stored day without a URL, oldest first', async () => {
+    const s = setup({ last: null, nowIso: '2026-12-15T00:05:00Z' });
+    const orphan = (day: string): DailyHashRow => ({ day, prevHash: 'x', hash: `h-${day}`, count: 0, githubUrl: null });
+    const extra = [orphan('2026-12-10'), orphan('2026-12-11')];
+    const pub = startHashPublisher({
+      lastDailyHash: async () => ({ ...orphan('2026-12-14'), githubUrl: 'u' }),
+      calloutsForDay: async () => [],
+      insertDailyHash: async () => {},
+      unpublishedHashes: async () => extra,
+      setDailyHashUrl: async (day, url) => void s.urls.push([day, url]),
+      github: { putFile: async (path) => { s.puts.push([path, '', '']); return `https://x/${path}`; } },
+      nowMs: () => at('2026-12-15T00:05:00Z'),
+      schedule: false,
+      log: () => {},
+    });
+    await pub.publishDue();
+    expect(s.puts.map(([p]) => p)).toEqual(['hashes/2026-12-10.txt', 'hashes/2026-12-11.txt']);
+    expect(s.urls.map(([d]) => d)).toEqual(['2026-12-10', '2026-12-11']);
   });
 
   it('without GitHub config the hash is stored in the DB only; a failed commit is retried next run', async () => {

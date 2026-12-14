@@ -52,6 +52,8 @@ function bindRepo(db: Db): RunnerRepo {
     insertBar1m: (bar) => repo.insertBar1m(db, bar),
     getKillSwitch: () => repo.getKillSwitch(db),
     recentBars1s: (sinceSec) => repo.recentBars1s(db, sinceSec),
+    calloutById: (id) => repo.calloutById(db, id),
+    calloutEventTypes: (id) => repo.calloutEventTypes(db, id),
   };
 }
 
@@ -66,6 +68,8 @@ async function main(): Promise<void> {
   const chainlink = new ChainlinkTwap();
   const bus = new Bus();
   const { db, close } = createDb(url);
+  /** PUBLIC_MODE, parsed once: only 'true' publishes to users; anything else is paper mode. */
+  const publicMode = process.env.PUBLIC_MODE === 'true';
 
   // Shadow scalps (admin-only): opened at the entry fill, stepped every tick, settled by the resolver.
   const scalps = new ScalpRunner({ books, insertScalp: (row) => repo.insertScalp(db, row) });
@@ -80,7 +84,7 @@ async function main(): Promise<void> {
         deleteSubscription: (endpoint) => repo.deletePushSubscription(db, endpoint),
         send: webPushSend(vapid),
         adminIds,
-        publicMode: process.env.PUBLIC_MODE === 'true',
+        publicMode,
       })
     : null;
 
@@ -96,6 +100,10 @@ async function main(): Promise<void> {
       calledTokens.delete(callId);
       if (c) scalps.start(c.call, price, c.tokenId);
     },
+    onResume: (call, ctx, entryFill) => {
+      push?.remember(call);
+      if (entryFill !== null) scalps.start(call, entryFill, ctx.tokenId);
+    },
     onTick: (nowSec) => scalps.tick(nowSec),
   };
 
@@ -107,10 +115,10 @@ async function main(): Promise<void> {
     waitForMarket: (window, opts) => waitForMarket(window, { ...opts, intervalMs: MARKET_POLL_MS }),
     repo: bindRepo(db),
     bus,
-    publicMode: process.env.PUBLIC_MODE,
+    publicMode,
     hooks,
   });
-  log(`PUBLIC_MODE=${process.env.PUBLIC_MODE === 'true' ? 'true' : 'false (paper mode: callouts admin-only)'}`);
+  log(`PUBLIC_MODE=${publicMode ? 'true' : 'false (paper mode: callouts and scans admin-only)'}`);
 
   await runner.warmUp(Math.floor(Date.now() / 1000));
   hub.start();
@@ -120,6 +128,7 @@ async function main(): Promise<void> {
     bus,
     port: Number(process.env.GATEWAY_PORT ?? 8080),
     jwtSecret: process.env.SUPABASE_JWT_SECRET,
+    publicMode,
     adminIds,
     planFor: (userId) => repo.planFor(db, userId),
     snapshotState: () => runner.snapshotState(),
@@ -142,6 +151,7 @@ async function main(): Promise<void> {
     lastDailyHash: () => repo.lastDailyHash(db),
     calloutsForDay: (day) => repo.calloutsForDay(db, day, { publicOnly: true }),
     insertDailyHash: (row) => repo.insertDailyHash(db, row),
+    unpublishedHashes: () => repo.dailyHashesWithoutUrl(db),
     setDailyHashUrl: (day, url) => repo.setDailyHashUrl(db, day, url),
     github: GITHUB_TOKEN && HASH_REPO ? githubClient({ token: GITHUB_TOKEN, repo: HASH_REPO }) : null,
   });

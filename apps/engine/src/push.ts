@@ -45,6 +45,8 @@ const TTL_SEC = 300;
 const KEEP_CALLS = 50;
 
 const cents = (price: number): string => `${Math.round(price * 100)}¢`;
+/** Rounds down, so "worth it up to" never overstates the limit (float error tolerated: 0.57 → 57¢). */
+const centsFloor = (price: number): string => `${Math.floor(price * 100 + 1e-9)}¢`;
 const pct = (p: number): string => `${Math.round(p * 100)}%`;
 const mss = (sec: number): string => {
   const s = Math.max(0, Math.floor(sec));
@@ -58,7 +60,7 @@ export function calloutPayload(call: PublishedCall, nowSec: number): PushPayload
   const arrow = call.direction === 'UP' ? '▲' : '▼';
   return {
     title: `${arrow} ${call.direction} · ${call.grade} · ${label(call)}`,
-    body: `Win chance ${pct(call.p)} · worth it up to ${cents(call.maxPrice)} · ${mss(call.window.end - nowSec)} left`,
+    body: `Win chance ${pct(call.p)} · worth it up to ${centsFloor(call.maxPrice)} · ${mss(call.window.end - nowSec)} left`,
     url: appUrl(call),
   };
 }
@@ -103,9 +105,14 @@ export class Push {
   }
 
   async sendCalloutPush(call: PublishedCall): Promise<void> {
+    this.remember(call);
+    await this.deliver(call, calloutPayload(call, this.nowSec()));
+  }
+
+  /** Knows a call for its later events without pushing it (a call resumed after a restart). */
+  remember(call: PublishedCall): void {
     this.calls.set(call.id, call);
     if (this.calls.size > KEEP_CALLS) this.calls.delete(this.calls.keys().next().value!);
-    await this.deliver(call, calloutPayload(call, this.nowSec()));
   }
 
   async sendEventPush(callId: string, type: 'WARNING' | 'LOCK_IN', value: number): Promise<void> {

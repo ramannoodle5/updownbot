@@ -11,12 +11,15 @@ export const AUTH_TIMEOUT_MS = 5_000;
 /** Every authenticated socket's plan is re-read this often. */
 export const RECHECK_MS = 60_000;
 const RELEASE_EVERY_MS = 1_000;
+/** Largest client frame accepted (clients only ever send small auth messages). */
+export const MAX_PAYLOAD_BYTES = 64 * 1024;
+/** A socket may re-authenticate at most this often. */
+const REAUTH_EVERY_MS = 5_000;
 const RESULTS_LIMIT = 20;
 /** A client this far behind is dropped rather than buffered without limit. */
 const MAX_BUFFERED_BYTES = 4 * 1024 * 1024;
 const CLOSE_AUTH = 4401;
 const CLOSE_BAD_REQUEST = 4400;
-const CLOSE_SLOW = 4408;
 
 export interface CallInfo {
   publishedSec: number;
@@ -29,6 +32,8 @@ export interface GatewayDeps {
   host?: string;
   /** Supabase JWT secret (HS256). Unset: every token is rejected; anonymous (`token: null`) still works. */
   jwtSecret: string | undefined;
+  /** PUBLIC_MODE: false (paper mode) keeps scans and callouts admin-only. */
+  publicMode: boolean;
   adminIds: ReadonlySet<string>;
   planFor(userId: string): Promise<Plan>;
   snapshotState(): { windows: WindowInfo[]; calls: ActiveCall[]; bars1s: SnapshotBars; bars1m: SnapshotBars };
@@ -51,6 +56,8 @@ interface Sock {
   plan: Plan;
   admin: boolean;
   authTimer: NodeJS.Timeout | null;
+  /** ms timestamp of the last auth message handled. */
+  lastAuthMs: number;
 }
 
 export function toResultSummary(r: CalloutRow): ResultSummary {
@@ -78,7 +85,7 @@ const errMsg = (err: unknown): string => (err as Error)?.message ?? String(err);
 /**
  * WebSocket gateway on `/live`. Plan gating:
  * - admin (ADMIN_USER_IDS): everything, including paper-mode (public=false) callouts;
- * - pro: everything public, live;
+ * - pro: everything public, live (scans only when PUBLIC_MODE is on);
  * - free / anonymous: bar, window, health live; public callouts and results only once the call
  *   was published freeDelaySec ago; no scan, no events.
  */
@@ -105,7 +112,9 @@ export class Gateway {
   /** Starts listening (idempotent); resolves with the bound port. */
   async start(): Promise<number> {
     if (!this.wss) {
-      const wss = new WebSocketServer({ port: this.deps.port, host: this.deps.host, path: '/live' });
+      const wss = new WebSocketServer({
+        port: this.deps.port, host: this.deps.host, path: '/live', maxPayload: MAX_PAYLOAD_BYTES,
+      });
       this.wss = wss;
       wss.on('connection', (ws) => this.onConnection(ws));
       wss.on('error', (err) => this.log(`server error: ${errMsg(err)}`));
@@ -165,7 +174,7 @@ export class Gateway {
   }
 
   private onConnection(ws: WebSocket): void {
-    const s: Sock = { ws, ready: false, userId: null, plan: 'free', admin: false, authTimer: null };
+    const s: Sock = { ws, ready: false, userId: null, plan: 'free', admin: false, authTimer: null, lastAuthMs: -Infinity };
     this.socks.add(s);
     s.authTimer = setTimeout(() => ws.close(CLOSE_AUTH, 'auth timeout'), this.deps.authTimeoutMs ?? AUTH_TIMEOUT_MS);
     ws.on('message', (data) => void this.onMessage(s, data.toString()));
@@ -187,6 +196,9 @@ export class Gateway {
       if (!s.userId && !s.ready) s.ws.close(CLOSE_BAD_REQUEST, 'auth first');
       return;
     }
+    const nowMs = Date.now();
+    if (nowMs - s.lastAuthMs < REAUTH_EVERY_MS) return; // throttled: ignore
+    s.lastAuthMs = nowMs;
     if (s.authTimer) clearTimeout(s.authTimer);
     s.authTimer = null;
     let userId: string | null = null;
@@ -222,17 +234,19 @@ export class Gateway {
 
   private async sendSnapshot(s: Sock): Promise<void> {
     try {
-      const now = this.nowSec();
-      const st = this.deps.snapshotState();
       const free = isFree(s);
-      const calls = st.calls.filter(
-        (c) => s.admin || (c.public && (!free || c.call.publishedSec <= now - config.freeDelaySec)),
-      );
       const results = await this.deps.recentResults({
         limit: RESULTS_LIMIT,
         publicOnly: !s.admin,
-        ...(free ? { publishedBeforeSec: now - config.freeDelaySec } : {}),
+        ...(free ? { publishedBeforeSec: this.nowSec() - config.freeDelaySec } : {}),
       });
+      // In-memory state is read after the only await, and the socket goes live in the same
+      // synchronous step, so no live message can fall between the snapshot and going live.
+      const now = this.nowSec();
+      const st = this.deps.snapshotState();
+      const calls = st.calls.filter(
+        (c) => s.admin || (c.public && (!free || c.call.publishedSec <= now - config.freeDelaySec)),
+      );
       for (const c of st.calls) this.calls.set(c.call.id, { publishedSec: c.call.publishedSec, public: c.public });
       this.send(s, { t: 'snapshot', windows: st.windows, calls, bars1s: st.bars1s, bars1m: st.bars1m, results });
       s.ready = true;
@@ -249,7 +263,7 @@ export class Gateway {
       case 'health':
         return this.broadcast(msg, () => true);
       case 'scan':
-        return this.broadcast(msg, (s) => !isFree(s));
+        return this.broadcast(msg, (s) => s.admin || (this.deps.publicMode && s.plan === 'pro'));
       case 'callout': {
         const info = { publishedSec: msg.call.publishedSec, public: msg.public };
         this.calls.set(msg.call.id, info);
@@ -312,7 +326,8 @@ export class Gateway {
   private sendText(s: Sock, text: string): void {
     if (s.ws.readyState !== s.ws.OPEN) return;
     if (s.ws.bufferedAmount > MAX_BUFFERED_BYTES) {
-      s.ws.close(CLOSE_SLOW, 'too slow');
+      this.log('dropping a slow client');
+      s.ws.terminate(); // close() would queue behind the backlog
       return;
     }
     s.ws.send(text);

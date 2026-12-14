@@ -157,3 +157,14 @@ export async function recentResults(
 export async function setDailyHashUrl(db: Db, day: string, url: string): Promise<void> {
   await db.update(dailyHashes).set({ githubUrl: url }).where(and(eq(dailyHashes.day, day), isNull(dailyHashes.githubUrl)));
 }
+
+/** Alert types already recorded for a call (to resume without repeating them). */
+export async function calloutEventTypes(db: Db, calloutId: string): Promise<('WARNING' | 'LOCK_IN')[]> {
+  const r = await db.selectDistinct({ type: calloutEvents.type }).from(calloutEvents).where(eq(calloutEvents.calloutId, calloutId));
+  return r.map((x) => x.type);
+}
+
+/** Stored daily hashes whose GitHub commit has not succeeded yet, oldest first. */
+export async function dailyHashesWithoutUrl(db: Db): Promise<(typeof dailyHashes.$inferSelect)[]> {
+  return db.select().from(dailyHashes).where(isNull(dailyHashes.githubUrl)).orderBy(asc(dailyHashes.day));
+}

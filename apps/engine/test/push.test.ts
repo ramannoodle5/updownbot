@@ -45,7 +45,7 @@ describe('push', () => {
       url: '/app?m=5m',
     });
     const down = call({
-      direction: 'DOWN', grade: 'B', p: 0.6, maxPrice: 0.5049,
+      direction: 'DOWN', grade: 'B', p: 0.6, maxPrice: 0.5099,
       window: { kind: '15m', start: START, end: START + 900, slug: 's' },
     });
     expect(calloutPayload(down, START + 5)).toEqual({
@@ -53,6 +53,10 @@ describe('push', () => {
       body: 'Win chance 60% · worth it up to 50¢ · 14:55 left',
       url: '/app?m=15m',
     });
+    // "worth it up to" never rounds up: 0.645 → 64¢, and 0.57 stays 57¢ despite float error.
+    expect(calloutPayload(call({ maxPrice: 0.645 }), START + 68).body).toContain('worth it up to 64¢');
+    expect(calloutPayload(call({ maxPrice: 0.6499 }), START + 68).body).toContain('worth it up to 64¢');
+    expect(calloutPayload(call({ maxPrice: 0.57 }), START + 68).body).toContain('worth it up to 57¢');
     expect(eventPayload(call(), 'WARNING', 0.41).title).toBe('⚠ Momentum turned against your BTC 5m UP call');
     expect(eventPayload(call(), 'LOCK_IN', 0.912).title).toBe('⚡ BTC 5m UP is at 91¢. Lock in profit or hold for $1');
     expect(eventPayload(call(), 'LOCK_IN', 0.912).url).toBe('/app?m=5m');
@@ -95,6 +99,11 @@ describe('push', () => {
     const s = setup([target('pro1', 'pro')]);
     await s.push.sendEventPush('never-seen', 'LOCK_IN', 0.93);
     expect(s.sent).toEqual([]);
+    // A call resumed after a restart is remembered without pushing it again.
+    s.push.remember(call({ id: 'resumed' }));
+    expect(s.sent).toEqual([]);
+    await s.push.sendEventPush('resumed', 'LOCK_IN', 0.93);
+    expect(s.sent.map((x) => x.payload.title)).toEqual(['⚡ BTC 5m UP is at 93¢. Lock in profit or hold for $1']);
     expect(vapidFromEnv({})).toBeNull();
     expect(vapidFromEnv({ VAPID_PUBLIC_KEY: 'pub', VAPID_PRIVATE_KEY: 'priv' })).toBeNull();
     expect(vapidFromEnv({ VAPID_PUBLIC_KEY: 'pub', VAPID_PRIVATE_KEY: 'priv', VAPID_SUBJECT: 'mailto:x@y.z' })).toEqual({

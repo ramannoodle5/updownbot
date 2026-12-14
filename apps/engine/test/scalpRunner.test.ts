@@ -1,6 +1,5 @@
 import { type PublishedCall, config, scalpPnl, openScalp } from '@dexup/core';
 import { describe, expect, it } from 'vitest';
-import { Bus } from '../src/bus.ts';
 import type { ScalpRow } from '../src/scalpRunner.ts';
 import { ScalpRunner } from '../src/scalpRunner.ts';
 
@@ -20,9 +19,6 @@ function setup() {
   let bid: number | null = 0.5;
   const rows: ScalpRow[] = [];
   const bidsFor: string[] = [];
-  const bus = new Bus();
-  let busMsgs = 0;
-  bus.on('message', () => busMsgs++);
   const scalps = new ScalpRunner({
     books: {
       bestBid: (token) => {
@@ -33,7 +29,7 @@ function setup() {
     insertScalp: async (row) => void rows.push(row),
     log: () => {},
   });
-  return { scalps, rows, bidsFor, setBid: (b: number | null) => void (bid = b), busMsgs: () => busMsgs };
+  return { scalps, rows, bidsFor, setBid: (b: number | null) => void (bid = b) };
 }
 
 describe('scalpRunner', () => {
@@ -74,7 +70,6 @@ describe('scalpRunner', () => {
     expect(s.rows).toHaveLength(2);
     expect(s.rows.every((r) => r.ruleId.startsWith('5m-'))).toBe(true);
     expect(s.scalps.openCount()).toBe(0);
-    expect(s.busMsgs()).toBe(0);
   });
 
   it('15m call runs only the 15m rules; a void market settles at 50¢', async () => {

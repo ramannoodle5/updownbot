@@ -5,7 +5,7 @@ import {
   BarAggregator, avgFill, buildContext, config, evaluate, initWindow, resample, stepWindow, twap60, windowFor, worthIt,
 } from '@dexup/core';
 import { loadModel } from '@dexup/core/node';
-import type { BarRow, insertHidden } from './db/repo.ts';
+import type { BarRow, CalloutRow, insertHidden } from './db/repo.ts';
 import type { ActiveCall, Bus, WindowInfo } from './bus.ts';
 import type { FeedHubEvents } from './feeds/hub.ts';
 import type { ClobBooks } from './polymarket/clob.ts';
@@ -30,6 +30,9 @@ export interface RunnerRepo {
   insertBar1m(bar: BarRow): Promise<void>;
   getKillSwitch(): Promise<boolean>;
   recentBars1s(sinceSec: number): Promise<BarRow[]>;
+  /** The call already on record for a window (id = slug), e.g. published before a restart. */
+  calloutById(id: string): Promise<CalloutRow | null>;
+  calloutEventTypes(calloutId: string): Promise<('WARNING' | 'LOCK_IN')[]>;
 }
 
 export interface CalloutContext {
@@ -41,7 +44,13 @@ export interface CalloutContext {
 /** Plug-in points for later tasks (scalps, push). Errors thrown here are logged, never propagated. */
 export interface RunnerHooks {
   onCallout?(call: PublishedCall, ctx: CalloutContext): void;
+  /** Only after the fill was stored. */
   onEntryFill?(callId: string, price: number): void;
+  /**
+   * A call on record was resumed after a restart (no new CALLOUT, no push). Fired once the
+   * window's market is known; `entryFill` is the stored 10 s fill, if any.
+   */
+  onResume?(call: PublishedCall, ctx: CalloutContext, entryFill: number | null): void;
   onEvent?(callId: string, type: 'WARNING' | 'LOCK_IN', value: number): void;
   /** After every tick (shadow scalps step here). */
   onTick?(nowSec: number): void;
@@ -57,8 +66,8 @@ export interface RunnerDeps {
   waitForMarket(window: MarketWindow, opts: { signal: AbortSignal }): Promise<MarketTokens | null>;
   repo: RunnerRepo;
   bus: Bus;
-  /** Raw PUBLIC_MODE env value: only 'true' makes callouts public. */
-  publicMode?: string;
+  /** PUBLIC_MODE: false (paper mode) records callouts as admin-only. */
+  publicMode: boolean;
   model?: (kind: MarketKind) => ModelSpec;
   schedule?: (fn: () => void, ms: number) => void;
   nowMs?: () => number;
@@ -73,8 +82,12 @@ interface Slot {
   /** Latest price-to-beat estimate while WAITING (the state machine fixes it when scanning starts). */
   ptb: number | null;
   ptbEst: boolean;
-  /** The window's call was persisted and shown. */
+  /** The window's call is on record (persisted now, or resumed from the DB). Gates its events. */
   published: boolean;
+  /** Visibility of the call on record. */
+  callPublic: boolean;
+  /** Resumed from the DB after a restart: the stored entry fill. */
+  resumed: { entryFill: number | null } | null;
 }
 
 const errMsg = (err: unknown): string => (err as Error)?.message ?? String(err);
@@ -99,7 +112,8 @@ export class Runner {
   private deriv: DerivSnapshot | null = null;
   private readonly slots: Partial<Record<MarketKind, Slot>> = {};
   private lastHealthy: boolean | null = null;
-  private killSwitch = false;
+  /** Fails closed: on until the first successful read. */
+  private killSwitch = true;
   private killReadSec: number | null = null;
   private readonly pending = new Set<Promise<void>>();
 
@@ -115,7 +129,7 @@ export class Runner {
   private readonly onDeriv = (d: DerivSnapshot): void => void (this.deriv = d);
 
   constructor(private readonly deps: RunnerDeps) {
-    this.publicMode = deps.publicMode === 'true';
+    this.publicMode = deps.publicMode;
     this.model = deps.model ?? loadModel;
     this.schedule = deps.schedule ?? ((fn, ms) => void setTimeout(fn, ms));
     this.nowMs = deps.nowMs ?? Date.now;
@@ -175,7 +189,7 @@ export class Runner {
       const s = this.slots[kind];
       if (!s) continue;
       windows.push({ window: s.state.window, priceToBeat: s.state.priceToBeat ?? s.ptb, priceToBeatEst: s.ptbEst });
-      if (s.state.call && s.published) calls.push({ call: s.state.call, public: this.publicMode });
+      if (s.state.call && s.published) calls.push({ call: s.state.call, public: s.callPublic });
     }
     const last = this.bars.at(-1);
     const bars1m = last ? resample(this.since(Math.floor(last.t / 60) * 60 - 299 * 60), 60).slice(-300) : [];
@@ -225,6 +239,7 @@ export class Runner {
     try {
       const on = await this.deps.repo.getKillSwitch();
       if (on !== this.killSwitch) this.log(`kill switch ${on ? 'ON: no callouts' : 'off'}`);
+      // (initially on: fails closed until this first successful read)
       this.killSwitch = on;
     } catch (err) {
       this.log(`db getKillSwitch failed (keeping ${this.killSwitch ? 'on' : 'off'}): ${errMsg(err)}`);
@@ -234,7 +249,7 @@ export class Runner {
   private async stepKind(kind: MarketKind, nowSec: number, feedsHealthy: boolean): Promise<void> {
     const w = windowFor(kind, nowSec);
     let slot = this.slots[kind];
-    if (!slot || slot.state.window.slug !== w.slug) slot = this.rollover(kind, w);
+    if (!slot || slot.state.window.slug !== w.slug) slot = await this.rollover(kind, w);
     if (slot.state.phase === 'WAITING') this.updatePriceToBeat(slot, false);
 
     const ptb = slot.state.priceToBeat ?? slot.ptb;
@@ -265,21 +280,68 @@ export class Runner {
     }
   }
 
-  private rollover(kind: MarketKind, w: MarketWindow): Slot {
+  private async rollover(kind: MarketKind, w: MarketWindow): Promise<Slot> {
     this.slots[kind]?.abort.abort();
-    const slot: Slot = { state: initWindow(w), market: null, abort: new AbortController(), ptb: null, ptbEst: false, published: false };
+    const slot: Slot = {
+      state: initWindow(w), market: null, abort: new AbortController(), ptb: null, ptbEst: false,
+      published: false, callPublic: false, resumed: null,
+    };
     this.slots[kind] = slot;
+    await this.resume(slot);
     const lookup = this.deps.waitForMarket(w, { signal: slot.abort.signal }).then(
       (market) => {
         if (!market || slot.abort.signal.aborted) return;
         slot.market = market;
         this.hook('books.track', () => this.retrack());
+        const call = slot.state.call;
+        if (slot.resumed && call) {
+          const tokenId = call.direction === 'UP' ? market.upTokenId : market.downTokenId;
+          this.hook('onResume', () => this.hooks.onResume?.(call, { market, tokenId }, slot.resumed!.entryFill));
+        }
       },
       (err) => this.log(`market lookup ${w.slug}: ${errMsg(err)}`),
     );
     this.trackPromise(lookup);
     this.updatePriceToBeat(slot, true);
     return slot;
+  }
+
+  /**
+   * If the window already has a call on record (a restart mid-window), continue it: CALLED with
+   * that call, its price to beat and its warning/lock-in flags, so its events, scalps and snapshot
+   * carry on and no second call is attempted. A failed lookup leaves the window fresh; a second
+   * call would then fail on the primary key and never be shown.
+   */
+  private async resume(slot: Slot): Promise<void> {
+    const w = slot.state.window;
+    let row: CalloutRow | null;
+    try {
+      row = await this.deps.repo.calloutById(w.slug);
+    } catch (err) {
+      this.log(`db calloutById ${w.slug} failed: ${errMsg(err)}`);
+      return;
+    }
+    if (!row) return;
+    let sent: ('WARNING' | 'LOCK_IN')[] = [];
+    try {
+      sent = await this.deps.repo.calloutEventTypes(row.id);
+    } catch (err) {
+      this.log(`db calloutEventTypes ${row.id} failed (may repeat an alert): ${errMsg(err)}`);
+    }
+    const call: PublishedCall = {
+      id: row.id, window: w, publishedSec: Math.floor(row.publishedAt.getTime() / 1000),
+      direction: row.direction as PublishedCall['direction'], grade: row.grade as PublishedCall['grade'],
+      p: row.p, agree: row.agree, reasons: row.reasons, askAtPublish: row.askAtPublish, maxPrice: row.maxPrice,
+      edge: row.edge, priceToBeat: row.priceToBeat, modelVersion: row.modelVersion, votes: row.votes,
+    };
+    slot.state = {
+      ...slot.state, phase: 'CALLED', call, priceToBeat: row.priceToBeat,
+      warned: sent.includes('WARNING'), lockedIn: sent.includes('LOCK_IN'),
+    };
+    slot.published = true;
+    slot.callPublic = row.public;
+    slot.resumed = { entryFill: row.entryFill };
+    this.log(`resumed ${row.id} ${row.direction} ${row.grade} from the database`);
   }
 
   /** Tracks the outcome tokens of every current window whose market is known. */
@@ -292,11 +354,14 @@ export class Runner {
     this.deps.books.track(ids);
   }
 
-  /** Chainlink TWAP at the window start, else the exchange twap60 (est.). Publishes on change. */
+  /**
+   * Chainlink TWAP at the window start, else the exchange twap60 (est.); a resumed call keeps its
+   * recorded value. Publishes on change.
+   */
   private updatePriceToBeat(slot: Slot, force: boolean): void {
     const start = slot.state.window.start;
     const chainlink = this.deps.chainlink.valueAt(start);
-    const value = chainlink ?? twap60(this.since(start - 60), start);
+    const value = slot.state.priceToBeat ?? chainlink ?? twap60(this.since(start - 60), start);
     const est = chainlink === null;
     if (!force && value === slot.ptb && est === slot.ptbEst) return;
     slot.ptb = value;
@@ -321,6 +386,7 @@ export class Runner {
       }
       case 'WARNING':
       case 'LOCK_IN': {
+        if (!slot.published) return; // a call that is not on record has no alerts
         const value = e.type === 'WARNING' ? e.p : e.bid;
         this.track('insertEvent', () => repo.insertEvent(e.callId, e.type, at, value));
         this.deps.bus.publish({ t: 'event', callId: e.callId, type: e.type, value });
@@ -343,6 +409,7 @@ export class Runner {
     }
     this.log(`CALLOUT ${call.id} ${call.direction} ${call.grade} ask ${call.askAtPublish} public=${this.publicMode}`);
     slot.published = true;
+    slot.callPublic = this.publicMode;
     this.deps.bus.publish({ t: 'callout', call, public: this.publicMode });
     const market = slot.market;
     if (!market) return; // unreachable: a call needs an ask, which needs the market
@@ -360,8 +427,13 @@ export class Runner {
         return;
       }
       const at = new Date(this.nowMs());
-      await this.track('setEntryFill', () => this.deps.repo.setEntryFill(call.id, fill.avgPrice, at));
-      this.hook('onEntryFill', () => this.hooks.onEntryFill?.(call.id, fill.avgPrice));
+      let stored = false;
+      try {
+        stored = await this.deps.repo.setEntryFill(call.id, fill.avgPrice, at);
+      } catch (err) {
+        this.log(`db setEntryFill failed: ${errMsg(err)}`);
+      }
+      if (stored) this.hook('onEntryFill', () => this.hooks.onEntryFill?.(call.id, fill.avgPrice));
     } catch (err) {
       this.log(`entry fill ${call.id}: ${errMsg(err)}`);
     }

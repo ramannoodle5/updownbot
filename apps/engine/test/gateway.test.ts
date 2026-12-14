@@ -3,7 +3,7 @@ import { SignJWT } from 'jose';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
 import { Bus, type Plan, type ResultSummary, type ServerMessage } from '../src/bus.ts';
-import { AUTH_TIMEOUT_MS, Gateway, RECHECK_MS } from '../src/gateway.ts';
+import { AUTH_TIMEOUT_MS, Gateway, MAX_PAYLOAD_BYTES, RECHECK_MS } from '../src/gateway.ts';
 
 const SECRET = 'test-secret-at-least-32-bytes-long!!';
 const NOW = 1_800_000_000;
@@ -22,7 +22,7 @@ const token = (sub: string, secret = SECRET) =>
 const w5 = { kind: '5m' as const, start: NOW - 60, end: NOW + 240, slug: `btc-updown-5m-${NOW - 60}` };
 const w15 = { kind: '15m' as const, start: NOW - 60, end: NOW + 840, slug: `btc-updown-15m-${NOW - 60}` };
 
-const call = (id: string, publishedSec: number, window = w5): PublishedCall => ({
+const call = (id: string, publishedSec: number, window: PublishedCall['window'] = w5): PublishedCall => ({
   id, window, publishedSec, direction: 'UP', grade: 'A', p: 0.7, agree: 22, reasons: ['r'],
   askAtPublish: 0.5, maxPrice: 0.62, edge: 0.18, priceToBeat: 100_000, modelVersion: 'v0-5m', votes: {},
 });
@@ -62,18 +62,20 @@ afterEach(async () => {
   gw = null;
 });
 
-function setup(opts: { authTimeoutMs?: number } = {}) {
+function setup(opts: { authTimeoutMs?: number; publicMode?: boolean; duringResults?: () => void } = {}) {
   const bus = new Bus();
   const plans = new Map<string, Plan>([[PRO, 'pro'], [FREE, 'free'], [ADMIN, 'free']]);
   let now = NOW;
   const resultQueries: unknown[] = [];
   const known = new Map<string, { publishedSec: number; public: boolean }>();
   const activeCall = call(w5.slug, NOW - 50);
+  const activeCalls = [{ call: activeCall, public: true }];
   gw = new Gateway({
     bus,
     port: 0,
     host: '127.0.0.1',
     jwtSecret: SECRET,
+    publicMode: opts.publicMode ?? true,
     adminIds: new Set([ADMIN]),
     planFor: async (id) => plans.get(id) ?? 'free',
     snapshotState: () => ({
@@ -81,12 +83,13 @@ function setup(opts: { authTimeoutMs?: number } = {}) {
         { window: w5, priceToBeat: 100_000, priceToBeatEst: true },
         { window: w15, priceToBeat: 100_001, priceToBeatEst: true },
       ],
-      calls: [{ call: activeCall, public: true }],
+      calls: [...activeCalls],
       bars1s: Array.from({ length: 900 }, (_, i) => bar(NOW - 900 + i)),
       bars1m: Array.from({ length: 300 }, (_, i) => bar(NOW - 18_000 + i * 60)),
     }),
     recentResults: async (q) => {
       resultQueries.push(q);
+      opts.duringResults?.();
       return [result('old-win', NOW - 2000)];
     },
     callInfo: async (id) => known.get(id) ?? null,
@@ -126,7 +129,7 @@ function setup(opts: { authTimeoutMs?: number } = {}) {
     for (const c of cs) await until(() => c.of('health').length === marks);
   };
   return {
-    bus, plans, known, resultQueries, activeCall, connect, settle,
+    bus, plans, known, resultQueries, activeCall, activeCalls, connect, settle,
     setNow: (s: number) => void (now = s),
   };
 }
@@ -252,6 +255,47 @@ describe('Gateway', () => {
     await gw!.recheckPlans();
     await s.settle(pro);
     expect(pro.of('plan')).toHaveLength(2);
+  });
+
+  it('paper mode: scan goes to admins only', async () => {
+    const s = setup({ publicMode: false });
+    const admin = await s.connect(await token(ADMIN));
+    const pro = await s.connect(await token(PRO));
+    s.bus.publish({ t: 'scan', kind: '5m', agree: 20, total: 31, direction: 'UP', grade: 'A' });
+    await s.settle(admin, pro);
+    expect(admin.of('scan')).toHaveLength(1);
+    expect(pro.of('scan')).toEqual([]);
+  });
+
+  it('a callout published while the snapshot is being built is not lost', async () => {
+    const late = call('late', NOW, w15);
+    let s!: ReturnType<typeof setup>;
+    let fired = false;
+    s = setup({
+      duringResults: () => {
+        if (fired) return;
+        fired = true;
+        s.activeCalls.push({ call: late, public: true });
+        s.bus.publish({ t: 'callout', call: late, public: true });
+      },
+    });
+    const pro = await s.connect(await token(PRO));
+    const snap = pro.of('snapshot')[0]!;
+    const seen = snap.calls.some((c) => c.call.id === 'late') || pro.of('callout').some((m) => m.call.id === 'late');
+    expect(seen).toBe(true);
+  });
+
+  it('re-auth is throttled to once per 5 s; oversized frames close the socket', async () => {
+    const s = setup();
+    const pro = await s.connect(await token(PRO));
+    pro.ws.send(JSON.stringify({ op: 'auth', token: await token(PRO) }));
+    pro.ws.send(JSON.stringify({ op: 'auth', token: null }));
+    await s.settle(pro);
+    expect(pro.of('plan')).toEqual([{ t: 'plan', plan: 'pro' }]); // both ignored
+    expect(MAX_PAYLOAD_BYTES).toBe(64 * 1024);
+    pro.ws.send('x'.repeat(MAX_PAYLOAD_BYTES + 1));
+    await until(() => pro.closed !== null);
+    expect(pro.closed!.code).toBe(1009);
   });
 
   it('no auth within 5s → closed', async () => {
