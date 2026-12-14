@@ -5,7 +5,7 @@ type Tone = 'neutral' | 'accent' | 'down';
 
 const tones: Record<Tone, string> = {
   neutral: 'border-border bg-surface-2 text-muted',
-  accent: 'border-accent/40 bg-accent/15 text-accent-bright',
+  accent: 'border-accent/40 bg-accent/10 text-accent-bright',
   down: 'border-down/40 bg-down/10 text-down',
 };
 

@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { callsToCsv } from '../src/lib/csv';
+import { callsToCsv, csvStream } from '../src/lib/csv';
 import { parseResultsQuery } from '../src/lib/resultsQuery';
 import { toPublicCall } from '../src/lib/queries/public';
 import { scalpResults } from '../src/lib/db/schema';
@@ -38,6 +38,25 @@ describe('callsToCsv', () => {
   it('escapes commas and quotes', () => {
     const csv = callsToCsv([toPublicCall(callRow({ id: 'x,"y"', modelVersion: 'v1' }))]);
     expect(csv.split('\r\n')[1]!.startsWith('"x,""y"""')).toBe(true);
+  });
+});
+
+describe('csvStream', () => {
+  it('streams every page until a short page, header first; null P&L is an empty cell', async () => {
+    const calls = ['a', 'b', 'c'].map((id) => toPublicCall(callRow({ id, entryFill: null, pnlUsd: null })));
+    const pages: number[] = [];
+    const stream = csvStream(async (page, size) => {
+      pages.push(page);
+      return calls.slice((page - 1) * size, page * size);
+    }, 2);
+    const text = await new Response(stream).text();
+    const lines = text.split('\r\n');
+    expect(lines[0]).toMatch(/^id,published_at/);
+    expect(lines.slice(1, 4).map((l) => l.split(',')[0])).toEqual(['a', 'b', 'c']);
+    expect(lines[1]!.split(',')[8]).toBe(''); // entry_fill
+    expect(lines[1]!.split(',')[10]).toBe(''); // pnl_usd
+    expect(lines[4]).toBe('');
+    expect(pages).toEqual([1, 2]);
   });
 });
 

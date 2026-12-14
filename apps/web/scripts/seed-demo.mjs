@@ -49,7 +49,9 @@ for (let i = 0; i < 420; i++) {
   const fill = Math.min(0.95, ask + rnd() * 0.02);
   const r = rnd();
   const outcome = r < 0.012 ? 'VOID' : r < 0.012 + RATE[grade] ? 'WIN' : 'LOSS';
-  const pnl = outcome === 'VOID' ? 0 : outcome === 'WIN' ? +(100 / fill - 100).toFixed(2) : -100;
+  // ~2% of calls get no 10 s fill: the engine then leaves entry_fill and pnl_usd null (excluded from ROI).
+  const noFill = rnd() < 0.02;
+  const pnl = noFill ? null : outcome === 'VOID' ? 0 : outcome === 'WIN' ? +(100 / fill - 100).toFixed(2) : -100;
   const dir = rnd() < 0.52 ? 'UP' : 'DOWN';
   const reasons = [REASONS[Math.floor(rnd() * 9)], REASONS[Math.floor(rnd() * 9)], REASONS[Math.floor(rnd() * 9)]];
   rows.push({
@@ -57,7 +59,7 @@ for (let i = 0; i < 420; i++) {
     published_at: new Date(pub * 1000), direction: dir, grade, p, agree: 0.6 + rnd() * 0.3,
     reasons: JSON.stringify([...new Set(reasons)]), ask_at_publish: ask, max_price: p - 0.04 - 0.012, edge: p - ask - 0.012,
     price_to_beat: 100000 + Math.round(rnd() * 4000), model_version: i > 300 ? 'v0' : 'v1', votes: JSON.stringify({ cvd30: 1 }),
-    entry_fill: fill, entry_fill_at: new Date((pub + 10) * 1000), outcome, resolved_at: new Date((end + 140) * 1000),
+    entry_fill: noFill ? null : fill, entry_fill_at: noFill ? null : new Date((pub + 10) * 1000), outcome, resolved_at: new Date((end + 140) * 1000),
     pnl_usd: pnl, public: i < 400,
   });
 }
@@ -70,7 +72,7 @@ for (let i = 0; i < uniq.length; i += 100) {
 
 // Scalp shadow results (admin only).
 const scalps = [];
-for (const r of uniq.filter((x) => x.outcome && x.outcome !== 'VOID')) {
+for (const r of uniq.filter((x) => x.outcome && x.outcome !== 'VOID' && x.entry_fill !== null)) {
   for (const rule of r.kind === '5m' ? ['5m-a', '5m-b'] : ['15m-a', '15m-b']) {
     const tp = rule.endsWith('a') ? 0.15 : 0.25;
     const hit = rnd() < 0.55;
@@ -109,7 +111,9 @@ for (const day of days.reverse()) {
 
 await sql`INSERT INTO engine_state ${sql([
   { key: 'kill_switch', value: sql.json(false) },
+  // Engine contract: both keys are rewritten every 5 s.
   { key: 'feed_health', value: sql.json({ 'binance-fut': Date.now() - 180, coinbase: Date.now() - 420, bybit: Date.now() - 950, 'binance-spot': null }) },
+  { key: 'engine_heartbeat', value: sql.json({ at: Date.now(), healthy: true, publicMode: false }) },
 ])}`;
 
 console.log(`seeded ${dbName}: ${uniq.length} callouts, ${scalps.length} scalps, ${bars.length} bars`);

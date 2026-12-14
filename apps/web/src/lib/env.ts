@@ -5,16 +5,16 @@ export function supabaseEnv(): { url: string; anonKey: string } | null {
   return url && anonKey ? { url, anonKey } : null;
 }
 
-/** Lower-cased emails from ADMIN_EMAILS (comma separated). */
-export function adminEmails(): string[] {
-  return (process.env.ADMIN_EMAILS ?? '')
+/** Supabase user ids from ADMIN_USER_IDS (comma separated; the engine reads the same variable). */
+export function adminUserIds(): string[] {
+  return (process.env.ADMIN_USER_IDS ?? '')
     .split(',')
-    .map((s) => s.trim().toLowerCase())
+    .map((s) => s.trim())
     .filter(Boolean);
 }
 
-export function isAdminEmail(email: string | null | undefined): boolean {
-  return !!email && adminEmails().includes(email.toLowerCase());
+export function isAdminUserId(userId: string | null | undefined): boolean {
+  return !!userId && adminUserIds().includes(userId);
 }
 
 /** `PUBLIC_MODE=true` publishes callouts; anything else is paper mode (admin-only). */

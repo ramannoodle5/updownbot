@@ -1,7 +1,7 @@
 import type { HTMLAttributes } from 'react';
 import { cn } from '../../lib/cn';
 
-/** Deep-purple surface. `glow` is reserved for key live elements. */
+/** Near-black surface with a neutral border. `glow` (violet) is reserved for key live elements. */
 export function Card({ glow, className, ...rest }: HTMLAttributes<HTMLDivElement> & { glow?: boolean }) {
   return (
     <div

@@ -36,7 +36,7 @@ export function LoginForm() {
 
   if (status.kind === 'sent') {
     return (
-      <div role="status" className="rounded-xl border border-accent/40 bg-accent/10 p-5 text-sm leading-relaxed text-text">
+      <div role="status" className="rounded-xl border border-accent/40 bg-surface p-5 text-sm leading-relaxed text-text">
         Check your inbox. We sent a sign-in link to <strong>{status.email}</strong>. It works once and expires soon.
       </div>
     );

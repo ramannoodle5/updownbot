@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const ENV = ['NEXT_PUBLIC_SUPABASE_URL', 'NEXT_PUBLIC_SUPABASE_ANON_KEY', 'ADMIN_EMAILS', 'DATABASE_URL'] as const;
+const ENV = ['NEXT_PUBLIC_SUPABASE_URL', 'NEXT_PUBLIC_SUPABASE_ANON_KEY', 'ADMIN_USER_IDS', 'ADMIN_EMAILS', 'DATABASE_URL'] as const;
 const saved: Record<string, string | undefined> = {};
 
 let currentUser: { id: string; email?: string } | null = null;
@@ -39,15 +39,15 @@ function configure() {
 
 describe('getSessionPlan', () => {
   it('without Supabase env → anonymous free, never admin', async () => {
-    process.env.ADMIN_EMAILS = 'owner@dexup.test';
+    process.env.ADMIN_USER_IDS = 'u-1';
     const { getSessionPlan } = await import('../src/lib/auth');
     await expect(getSessionPlan()).resolves.toEqual({ userId: null, plan: 'free', isAdmin: false });
     expect(createServerClient).not.toHaveBeenCalled();
   });
 
-  it('signed-in user: plan from profiles, admin from ADMIN_EMAILS (case-insensitive)', async () => {
+  it('signed-in user: plan from profiles, admin from ADMIN_USER_IDS (comma separated, trimmed)', async () => {
     configure();
-    process.env.ADMIN_EMAILS = 'someone@else.test, Owner@DexUp.test';
+    process.env.ADMIN_USER_IDS = 'u-0, u-1 ,';
     currentUser = { id: 'u-1', email: 'owner@dexup.test' };
     const planFor = vi.fn().mockResolvedValue('pro');
     vi.doMock('../src/lib/db/client', () => ({ getDb: () => ({ db: true }) }));
@@ -57,9 +57,19 @@ describe('getSessionPlan', () => {
     expect(planFor).toHaveBeenCalledWith({ db: true }, 'u-1');
   });
 
-  it('signed-in non-admin without a DB → free', async () => {
+  it('ADMIN_EMAILS no longer grants admin; an email never matches ADMIN_USER_IDS', async () => {
     configure();
     process.env.ADMIN_EMAILS = 'owner@dexup.test';
+    process.env.ADMIN_USER_IDS = 'owner@dexup.test';
+    currentUser = { id: 'u-3', email: 'owner@dexup.test' };
+    vi.doMock('../src/lib/db/client', () => ({ getDb: () => null }));
+    const { getSessionPlan } = await import('../src/lib/auth');
+    await expect(getSessionPlan()).resolves.toMatchObject({ userId: 'u-3', isAdmin: false });
+  });
+
+  it('signed-in non-admin without a DB → free', async () => {
+    configure();
+    process.env.ADMIN_USER_IDS = 'u-1';
     currentUser = { id: 'u-2', email: 'user@dexup.test' };
     vi.doMock('../src/lib/db/client', () => ({ getDb: () => null }));
     const { getSessionPlan } = await import('../src/lib/auth');
@@ -99,11 +109,38 @@ describe('proxy (route protection)', () => {
 });
 
 describe('POST /api/checkout', () => {
-  const form = (priceKey: string) => {
+  const form = (priceKey: string, origin: string | null = 'http://localhost:3000') => {
     const body = new FormData();
     body.set('priceKey', priceKey);
-    return new Request('http://localhost:3000/api/checkout', { method: 'POST', body });
+    return new Request('http://localhost:3000/api/checkout', {
+      method: 'POST', body, headers: origin ? { origin } : {},
+    });
   };
+
+  it('rejects a cross-site or Origin-less POST with 403', async () => {
+    const checkoutUrl = vi.fn();
+    vi.doMock('../src/lib/auth', () => ({ getSessionPlan: async () => ({ userId: 'u-1', plan: 'free', isAdmin: false }) }));
+    vi.doMock('../src/lib/payments', async (orig) => ({
+      ...(await orig<typeof import('../src/lib/payments')>()),
+      getPaymentProvider: () => ({ checkoutUrl }),
+    }));
+    const { POST } = await import('../src/app/api/checkout/route');
+    expect((await POST(form('pro_monthly', 'https://evil.test'))).status).toBe(403);
+    expect((await POST(form('pro_monthly', null))).status).toBe(403);
+    expect(checkoutUrl).not.toHaveBeenCalled();
+  });
+
+  it('a Pro user cannot start a second checkout → 409', async () => {
+    const checkoutUrl = vi.fn();
+    vi.doMock('../src/lib/auth', () => ({ getSessionPlan: async () => ({ userId: 'u-1', plan: 'pro', isAdmin: false }) }));
+    vi.doMock('../src/lib/payments', async (orig) => ({
+      ...(await orig<typeof import('../src/lib/payments')>()),
+      getPaymentProvider: () => ({ checkoutUrl }),
+    }));
+    const { POST } = await import('../src/app/api/checkout/route');
+    expect((await POST(form('pro_monthly'))).status).toBe(409);
+    expect(checkoutUrl).not.toHaveBeenCalled();
+  });
 
   it('signed out → login, then back to pricing', async () => {
     vi.doMock('../src/lib/auth', () => ({ getSessionPlan: async () => ({ userId: null, plan: 'free', isAdmin: false }) }));
@@ -132,5 +169,47 @@ describe('POST /api/checkout', () => {
     vi.doMock('../src/lib/auth', () => ({ getSessionPlan: async () => ({ userId: 'u-1', plan: 'free', isAdmin: false }) }));
     const { POST } = await import('../src/app/api/checkout/route');
     expect((await POST(form('lifetime'))).status).toBe(400);
+  });
+});
+
+describe('same-origin guard', () => {
+  it('allows the request origin or the configured site origin, nothing else', async () => {
+    const saved = process.env.NEXT_PUBLIC_SITE_URL;
+    process.env.NEXT_PUBLIC_SITE_URL = 'https://dexup.app';
+    const { sameOrigin } = await import('../src/lib/origin');
+    const r = (origin?: string) => new Request('http://internal:3000/api/x', { method: 'POST', headers: origin ? { origin } : {} });
+    expect(sameOrigin(r('http://internal:3000'))).toBe(true);
+    expect(sameOrigin(r('https://dexup.app'))).toBe(true);
+    expect(sameOrigin(r('https://dexup.app.evil.test'))).toBe(false);
+    expect(sameOrigin(r('null'))).toBe(false);
+    expect(sameOrigin(r())).toBe(false);
+    if (saved === undefined) delete process.env.NEXT_PUBLIC_SITE_URL;
+    else process.env.NEXT_PUBLIC_SITE_URL = saved;
+  });
+
+  it('portal and sign-out POSTs refuse cross-site requests', async () => {
+    vi.doMock('../src/lib/auth', () => ({ getSessionPlan: async () => ({ userId: 'u-1', plan: 'pro', isAdmin: false }) }));
+    const portal = await import('../src/app/api/portal/route');
+    const signout = await import('../src/app/auth/signout/route');
+    const evil = (p: string) => new Request(`http://localhost:3000${p}`, { method: 'POST', headers: { origin: 'https://evil.test' } });
+    expect((await portal.POST(evil('/api/portal'))).status).toBe(403);
+    expect((await signout.POST(evil('/auth/signout'))).status).toBe(403);
+  });
+});
+
+describe('siteUrl', () => {
+  it('treats a blank or invalid NEXT_PUBLIC_SITE_URL as unset', async () => {
+    const saved = process.env.NEXT_PUBLIC_SITE_URL;
+    const { siteUrl, siteHost } = await import('../src/lib/site');
+    for (const v of ['', '   ', 'not a url']) {
+      process.env.NEXT_PUBLIC_SITE_URL = v;
+      expect(siteUrl()).toBe('http://localhost:3000');
+      expect(siteHost()).toBe('dexup');
+    }
+    process.env.NEXT_PUBLIC_SITE_URL = 'https://dexup.app/';
+    expect(siteUrl()).toBe('https://dexup.app');
+    expect(siteHost()).toBe('dexup.app');
+    if (saved === undefined) delete process.env.NEXT_PUBLIC_SITE_URL;
+    else process.env.NEXT_PUBLIC_SITE_URL = saved;
   });
 });

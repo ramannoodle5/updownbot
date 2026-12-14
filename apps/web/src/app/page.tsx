@@ -42,7 +42,7 @@ export default async function Home() {
           {STEPS.map((s, i) => (
             <li key={s.title}>
               <Card className="h-full p-6">
-                <span className="inline-flex size-9 items-center justify-center rounded-lg border border-accent/40 bg-accent/10 text-sm font-bold text-accent-bright tabular-nums">
+                <span className="inline-flex size-9 items-center justify-center rounded-lg border border-border bg-surface-2 text-sm font-bold text-accent-bright tabular-nums">
                   {i + 1}
                 </span>
                 <h3 className="mt-5 text-lg font-semibold text-text">{s.title}</h3>
@@ -99,7 +99,7 @@ export default async function Home() {
 function Hero() {
   return (
     <section className="relative overflow-hidden">
-      <div className="bg-grid pointer-events-none absolute inset-0 opacity-40 [mask-image:radial-gradient(ellipse_at_top,black_30%,transparent_70%)]" />
+      <div className="bg-grid pointer-events-none absolute inset-0 opacity-30 [mask-image:radial-gradient(ellipse_at_top,black_30%,transparent_70%)]" />
       <div className="relative mx-auto grid max-w-6xl items-center gap-12 px-5 pb-16 pt-14 sm:px-8 sm:pt-20 lg:grid-cols-[1.05fr_1fr] lg:pb-24">
         <div>
           <Badge tone="accent" className="px-3 py-1">

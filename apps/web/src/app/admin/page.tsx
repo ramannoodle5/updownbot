@@ -6,7 +6,7 @@ import { PageHeader } from '../../components/PageHeader';
 import { SetupNotice } from '../../components/SetupNotice';
 import { Badge } from '../../components/ui/Badge';
 import { Card } from '../../components/ui/Card';
-import { calibration, holdVsScalp } from '../../lib/admin';
+import { calibration, engineStatus, holdVsScalp } from '../../lib/admin';
 import { getViewer } from '../../lib/auth';
 import { cn } from '../../lib/cn';
 import { getDb } from '../../lib/db/client';
@@ -14,14 +14,11 @@ import { publicMode } from '../../lib/env';
 import { marketLabel, pct, usd, utc } from '../../lib/format';
 import { GATE_MIN_CALLS, gateStatus } from '../../lib/gate';
 import {
-  allCallsForAdmin, allScalps, getFeedHealth, getKillSwitch, lastHidden, latestModelVersions,
+  allCallsForAdmin, allScalps, getFeedHealth, getHeartbeat, getKillSwitch, lastHidden, latestModelVersions,
 } from '../../lib/queries/admin';
 import { KillSwitch } from './KillSwitch';
 
 export const metadata: Metadata = { title: 'Admin', robots: { index: false, follow: false } };
-
-/** A feed is "stale" if its last message is older than this. */
-const STALE_MS = 30_000;
 
 export default function AdminPage() {
   return (
@@ -43,18 +40,26 @@ async function Admin() {
   const db = getDb();
   if (!db) return <Card className="mt-10 border-dashed p-6 text-sm text-muted">Set <code>DATABASE_URL</code> to see the engine.</Card>;
 
-  const [calls, scalps, hidden, kill, feeds, models] = await Promise.all([
-    allCallsForAdmin(db), allScalps(db), lastHidden(db, 100), getKillSwitch(db), getFeedHealth(db), latestModelVersions(db),
+  const [calls, scalps, hidden, kill, feeds, heartbeat, models] = await Promise.all([
+    allCallsForAdmin(db), allScalps(db), lastHidden(db, 100), getKillSwitch(db), getFeedHealth(db), getHeartbeat(db), latestModelVersions(db),
   ]);
   const gate = gateStatus(calls);
   const cal = calibration(calls);
   const hvs = holdVsScalp(calls, scalps);
-  const live = publicMode();
-  const allPass = Object.values(gate).every((g) => g.pass);
   const now = Date.now();
+  const engine = engineStatus(feeds, heartbeat, now, publicMode());
+  const live = engine.publicMode;
+  const allPass = Object.values(gate).every((g) => g.pass);
+  const missingFill = Object.values(gate).reduce((n, g) => n + g.missingFill, 0);
 
   return (
     <div className="mt-10 flex flex-col gap-6">
+      <EngineBanner online={engine.online} healthy={engine.healthy} heartbeatAt={engine.heartbeatAt} now={now} />
+      {missingFill > 0 && (
+        <p className="rounded-xl border border-border bg-surface px-4 py-3 text-sm text-muted">
+          <span className="font-semibold text-text tabular-nums">{missingFill}</span> calls missing entry fill (excluded from ROI).
+        </p>
+      )}
       <div className="grid gap-4 md:grid-cols-3">
         <Section title="Kill switch">
           <p className="mb-4 text-sm text-muted">
@@ -63,20 +68,19 @@ async function Admin() {
           <KillSwitch on={kill} />
         </Section>
         <Section title="Feeds">
-          {Object.keys(feeds).length ? (
+          {engine.venues.length ? (
             <ul className="space-y-2 text-sm tabular-nums">
-              {Object.entries(feeds).map(([venue, at]) => {
-                const ok = at !== null && now - at < STALE_MS;
-                return (
-                  <li key={venue} className="flex items-center justify-between gap-3">
-                    <span className="flex items-center gap-2 text-text">
-                      <span className={cn('size-2 rounded-full', ok ? 'bg-accent-bright animate-pulse-dot' : 'bg-down')} aria-hidden="true" />
-                      {venue}
-                    </span>
-                    <span className={ok ? 'text-muted' : 'text-down'}>{at === null ? 'no data' : `${Math.round((now - at) / 1000)} s ago`}</span>
-                  </li>
-                );
-              })}
+              {engine.venues.map((v) => (
+                <li key={v.venue} className="flex items-center justify-between gap-3">
+                  <span className="flex items-center gap-2 text-text">
+                    <span className={cn('size-2 rounded-full', v.stale ? 'bg-down' : 'bg-accent-bright animate-pulse-dot')} aria-hidden="true" />
+                    {v.venue}
+                  </span>
+                  <span className={v.stale ? 'text-down' : 'text-muted'}>
+                    {v.ageMs === null ? 'no data' : `${(v.ageMs / 1000).toFixed(1)} s ago`}{v.stale ? ' · stale' : ''}
+                  </span>
+                </li>
+              ))}
             </ul>
           ) : <p className="text-sm text-muted">The engine has not reported feed health yet.</p>}
         </Section>
@@ -96,15 +100,18 @@ async function Admin() {
         aside={
           <div className="flex flex-wrap gap-2">
             <Badge tone={allPass ? 'accent' : 'neutral'}>{allPass ? 'All grades pass' : 'Not ready'}</Badge>
-            <Badge tone={live ? 'accent' : 'neutral'}>PUBLIC_MODE {live ? 'on' : 'off'}</Badge>
+            <Badge tone={live ? 'accent' : 'neutral'}>
+              PUBLIC_MODE {live ? 'on' : 'off'}{engine.publicModeSource === 'web env' ? ' (web env; no engine report)' : ''}
+            </Badge>
           </div>
         }
       >
         <p className="mb-4 text-sm text-muted">
           Each grade needs ≥ {GATE_MIN_CALLS} settled calls (paper calls count), a 90% Wilson interval that overlaps its band, and positive ROI.
+          {' '}ROI counts only calls with a 10 s entry fill.
           {live && !allPass && <span className="font-semibold text-down"> PUBLIC_MODE is on but the gate does not pass.</span>}
         </p>
-        <Table head={['Grade', 'Calls', 'Won', '90% interval', 'Band', 'ROI', 'Gate']}>
+        <Table head={['Grade', 'Calls', 'Won', '90% interval', 'Band', 'ROI', 'No fill', 'Gate']}>
           {Object.entries(gate).map(([g, s]) => (
             <tr key={g} className="border-t border-border/50">
               <Td className="font-semibold text-text">{g}</Td>
@@ -113,6 +120,7 @@ async function Admin() {
               <Td>{s.n ? `${pct(s.wilsonLow)}–${pct(s.wilsonHigh)}` : '—'}</Td>
               <Td className="text-muted">{pct(s.bandLow)}–{pct(s.bandHigh)}</Td>
               <Td className={s.roiPct > 0 ? 'text-accent-bright' : s.roiPct < 0 ? 'text-down' : ''}>{s.n ? `${s.roiPct.toFixed(1)}%` : '—'}</Td>
+              <Td className={s.missingFill ? 'text-down' : 'text-muted'}>{s.missingFill}</Td>
               <Td className={s.pass ? 'font-semibold text-accent-bright' : 'text-down'}>{s.pass ? 'Pass' : 'Not yet'}</Td>
             </tr>
           ))}
@@ -179,6 +187,29 @@ async function Admin() {
           </div>
         ) : <p className="text-sm text-muted">Nothing hidden yet.</p>}
       </Section>
+    </div>
+  );
+}
+
+function EngineBanner({ online, healthy, heartbeatAt, now }: { online: boolean; healthy: boolean | null; heartbeatAt: number | null; now: number }) {
+  const seen = heartbeatAt === null ? 'never reported' : `last heartbeat ${Math.round((now - heartbeatAt) / 1000)} s ago`;
+  if (!online) {
+    return (
+      <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-down/50 bg-down/10 px-4 py-3 text-sm">
+        <span className="font-semibold text-down">Engine offline</span>
+        <span className="tabular-nums text-muted">{seen}</span>
+      </div>
+    );
+  }
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-surface px-4 py-3 text-sm">
+      <span className="flex items-center gap-2">
+        <span className={cn('size-2 rounded-full', healthy ? 'bg-accent-bright animate-pulse-dot' : 'bg-down')} aria-hidden="true" />
+        <span className={healthy ? 'font-semibold text-text' : 'font-semibold text-down'}>
+          Engine online · {healthy ? 'healthy' : 'reports unhealthy'}
+        </span>
+      </span>
+      <span className="tabular-nums text-muted">{seen}</span>
     </div>
   );
 }

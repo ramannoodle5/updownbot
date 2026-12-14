@@ -4,7 +4,7 @@ import Link from 'next/link';
 export function Logo() {
   return (
     <Link href="/" className="group inline-flex items-center gap-2" aria-label="DexUp home">
-      <span className="relative inline-flex size-8 items-center justify-center rounded-lg border border-accent/50 bg-gradient-to-br from-accent/40 to-surface-2">
+      <span className="relative inline-flex size-8 items-center justify-center rounded-lg border border-accent/50 bg-surface-2">
         <svg viewBox="0 0 24 24" className="size-4.5 text-accent-bright" aria-hidden="true">
           <path d="M4 16.5 12 7.5l8 9" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
         </svg>

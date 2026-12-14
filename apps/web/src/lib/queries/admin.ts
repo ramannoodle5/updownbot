@@ -1,5 +1,6 @@
 import 'server-only';
 import { desc, eq, sql } from 'drizzle-orm';
+import { parseHeartbeat, type Heartbeat } from '../admin';
 import type { WebDb } from '../db/client';
 import { callouts, engineState, hiddenSignals, scalpResults } from '../db/schema';
 
@@ -9,8 +10,10 @@ import { callouts, engineState, hiddenSignals, scalpResults } from '../db/schema
  */
 
 export const KILL_SWITCH_KEY = 'kill_switch';
-/** engine_state key the engine writes: { [venue]: epoch ms of the last message, or null }. */
+/** engine_state key the engine writes every 5 s: { [venue]: epoch ms of the last message, or null }. */
 export const FEED_HEALTH_KEY = 'feed_health';
+/** engine_state key the engine writes every 5 s: { at: epochMs, healthy: boolean, publicMode: boolean }. */
+export const HEARTBEAT_KEY = 'engine_heartbeat';
 
 export async function allCallsForAdmin(db: WebDb) {
   return db.select({
@@ -48,6 +51,10 @@ export async function getFeedHealth(db: WebDb): Promise<Record<string, number | 
   const out: Record<string, number | null> = {};
   for (const [k, t] of Object.entries(v as Record<string, unknown>)) out[k] = typeof t === 'number' ? t : null;
   return out;
+}
+
+export async function getHeartbeat(db: WebDb): Promise<Heartbeat | null> {
+  return parseHeartbeat(await stateValue(db, HEARTBEAT_KEY));
 }
 
 /** Model version of the most recent call per market. */

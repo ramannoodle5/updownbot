@@ -6,6 +6,7 @@ import { Countdown, formatMmSs } from '../src/components/ui/Countdown';
 import { Disclaimer, DISCLAIMER_TEXT } from '../src/components/ui/Disclaimer';
 import { DirectionPill } from '../src/components/ui/DirectionPill';
 import { Stat } from '../src/components/ui/Stat';
+import { PlanCards } from '../src/components/PlanCards';
 
 afterEach(() => {
   cleanup();
@@ -86,5 +87,21 @@ describe('Stat', () => {
     render(<Stat label="Win rate" value="66.7%" />);
     expect(screen.getByText('Win rate')).toBeTruthy();
     expect(screen.getByText('66.7%').className).toContain('tabular-nums');
+  });
+});
+
+describe('PlanCards', () => {
+  const prices = { pro_monthly: null, pro_yearly: null };
+  it('free or signed-out visitors get the checkout forms', () => {
+    const { container } = render(<PlanCards prices={prices} plan="free" />);
+    expect(container.querySelectorAll('form[action="/api/checkout"]').length).toBe(2);
+    expect(screen.queryByText('Manage subscription')).toBeNull();
+  });
+
+  it('a Pro user gets "Manage subscription" (billing portal) instead of a second checkout', () => {
+    const { container } = render(<PlanCards prices={prices} plan="pro" />);
+    expect(container.querySelector('form[action="/api/checkout"]')).toBeNull();
+    const btn = screen.getByRole('button', { name: 'Manage subscription' });
+    expect(btn.closest('form')?.getAttribute('action')).toBe('/api/portal');
   });
 });

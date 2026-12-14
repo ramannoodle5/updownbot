@@ -64,12 +64,22 @@ async function Results({ searchParams }: { searchParams: SP }) {
 
   return (
     <>
-      <section className="mt-12">
+      <section className="mt-12" aria-labelledby="alltime-heading">
+        <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
+          <h2 id="alltime-heading" className="text-sm font-semibold uppercase tracking-wider text-muted">All-time stats</h2>
+          <p className="text-xs text-muted">Every public call ever posted. The filters below change the list, not these numbers.</p>
+        </div>
         <GradeStats summary={summary} />
         <div className="mt-4 grid gap-4 md:grid-cols-2">
           <Breakdown title="By market" rows={Object.entries(summary.byKind).map(([k, b]) => [marketLabel(k), b])} />
           <Breakdown title="By model version" rows={Object.entries(summary.byModel).map(([k, b]) => [k, b])} />
         </div>
+        {summary.all.missingPnl > 0 && (
+          <p className="mt-3 text-xs text-muted">
+            <span className="tabular-nums">{summary.all.missingPnl}</span> settled call{summary.all.missingPnl === 1 ? '' : 's'} had
+            no fill 10 seconds after posting. They count toward the win rate but not toward ROI.
+          </p>
+        )}
       </section>
 
       <section className="mt-14" aria-labelledby="calls-heading">
@@ -176,7 +186,7 @@ function CallsTable({ rows }: { rows: PublicCall[] }) {
           <tr>
             <th className={th}>Time (UTC)</th><th className={th}>Market</th><th className={th}>Call</th><th className={th}>Grade</th>
             <th className={cn(th, 'text-right')}>Win chance</th><th className={cn(th, 'text-right')}>Worth it to</th>
-            <th className={cn(th, 'text-right')}>Entry</th><th className={th}>Result</th><th className={cn(th, 'text-right')}>P&amp;L</th>
+            <th className={cn(th, 'text-right')}>Entry (10 s)</th><th className={th}>Result</th><th className={cn(th, 'text-right')}>P&amp;L</th>
           </tr>
         </thead>
         <tbody className="tabular-nums">
@@ -194,7 +204,7 @@ function CallsTable({ rows }: { rows: PublicCall[] }) {
               <td className={td}><GradeBadge grade={c.grade} size="sm" /></td>
               <td className={cn(td, 'text-right text-text')}>{pct(c.p)}</td>
               <td className={cn(td, 'text-right text-muted')}>{cents(c.maxPrice)}</td>
-              <td className={cn(td, 'text-right text-text')}>{cents(c.entryFill ?? c.askAtPublish)}</td>
+              <td className={cn(td, 'text-right', c.entryFill === null ? 'text-muted' : 'text-text')}>{cents(c.entryFill)}</td>
               <td className={td}><Outcome c={c} /></td>
               <td className={cn(td, 'text-right', (c.pnlUsd ?? 0) > 0 ? 'text-accent-bright' : (c.pnlUsd ?? 0) < 0 ? 'text-down' : 'text-muted')}>{usd(c.pnlUsd)}</td>
             </tr>

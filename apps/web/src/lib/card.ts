@@ -10,6 +10,8 @@ export function cardText(c: PublicCall) {
   const outcome = c.outcome ?? 'PENDING';
   const mark = c.outcome === 'WIN' || c.outcome === 'LOSS' ? ` ${RESULT_MARK[c.outcome]}` : '';
   return {
+    header: `Bitcoin Up or Down · ${c.kind === '15m' ? '15-min' : '5-min'}`,
+    affiliation: 'Not affiliated with Polymarket',
     market: marketLabel(c.kind),
     headline: `${marketLabel(c.kind)} · ${arrow} ${c.direction} · ${c.grade}`,
     result: `Entry ${cents(entry)} → ${outcome}${mark}`,

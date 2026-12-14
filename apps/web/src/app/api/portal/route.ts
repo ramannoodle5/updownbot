@@ -1,4 +1,5 @@
 import { getSessionPlan } from '../../../lib/auth';
+import { forbiddenOrigin, sameOrigin } from '../../../lib/origin';
 import { getPaymentProvider, NoBillingAccountError, PaymentsNotConfiguredError } from '../../../lib/payments';
 
 function redirect(to: string | URL): Response {
@@ -7,6 +8,7 @@ function redirect(to: string | URL): Response {
 
 /** Form POST from /account → Stripe customer portal. Requires login. */
 export async function POST(request: Request): Promise<Response> {
+  if (!sameOrigin(request)) return forbiddenOrigin();
   const { userId } = await getSessionPlan();
   if (!userId) return redirect(new URL('/login?next=/account', request.url));
   try {

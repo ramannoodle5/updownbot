@@ -11,6 +11,14 @@ function pngSize(buf: ArrayBuffer): { w: number; h: number } {
 }
 
 describe('cardText', () => {
+  it('header names the market, not Polymarket; footer says not affiliated', () => {
+    const t = cardText(toPublicCall(callRow({ kind: '15m' })));
+    expect(t.header).toBe('Bitcoin Up or Down · 15-min');
+    expect(t.header).not.toMatch(/polymarket/i);
+    expect(t.affiliation).toBe('Not affiliated with Polymarket');
+    expect(cardText(toPublicCall(callRow({ kind: '5m' }))).header).toBe('Bitcoin Up or Down · 5-min');
+  });
+
   it('reads like the spec example', () => {
     const t = cardText(toPublicCall(callRow({ kind: '5m', direction: 'UP', grade: 'A+', entryFill: 0.55, outcome: 'WIN' })));
     expect(t.headline).toBe('BTC 5m · ▲ UP · A+');

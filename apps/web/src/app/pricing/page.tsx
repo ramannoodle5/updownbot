@@ -4,7 +4,9 @@ import { Suspense } from 'react';
 import { PageHeader } from '../../components/PageHeader';
 import { PlanCards } from '../../components/PlanCards';
 import { Disclaimer } from '../../components/ui/Disclaimer';
+import { getViewer } from '../../lib/auth';
 import { getPlanPrices } from '../../lib/payments/planPrices';
+import type { PlanPrices } from '../../lib/payments/prices';
 import { CheckoutNotice } from './CheckoutNotice';
 
 export const metadata: Metadata = {
@@ -24,7 +26,9 @@ export default async function PricingPage() {
         <CheckoutNotice />
       </Suspense>
       <div className="mt-12">
-        <PlanCards prices={prices} />
+        <Suspense fallback={<PlanCards prices={prices} />}>
+          <ViewerPlanCards prices={prices} />
+        </Suspense>
       </div>
       <div className="mt-12 grid gap-6 text-sm leading-relaxed text-muted sm:grid-cols-2">
         <p>
@@ -39,4 +43,10 @@ export default async function PricingPage() {
       <Disclaimer className="mt-12" />
     </div>
   );
+}
+
+/** Same cards, with the visitor's plan (Pro users see "Manage subscription"). */
+async function ViewerPlanCards({ prices }: { prices: PlanPrices }) {
+  const { plan } = await getViewer();
+  return <PlanCards prices={prices} plan={plan} />;
 }

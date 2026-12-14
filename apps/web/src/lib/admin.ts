@@ -1,4 +1,62 @@
-/** Pure helpers for the admin page (live calibration, hold vs scalp). */
+import { config } from '@dexup/core';
+
+/** Pure helpers for the admin page (engine status, live calibration, hold vs scalp). */
+
+/** The engine writes feed_health and engine_heartbeat every 5 s. */
+export const ENGINE_WRITE_CADENCE_MS = 5_000;
+/** No heartbeat for this long → "Engine offline". */
+export const ENGINE_OFFLINE_MS = 15_000;
+
+export interface Heartbeat {
+  at: number;
+  healthy: boolean;
+  /** null when the engine did not report it. */
+  publicMode: boolean | null;
+}
+
+/** engine_state.engine_heartbeat = { at: epochMs, healthy: boolean, publicMode: boolean }. */
+export function parseHeartbeat(v: unknown): Heartbeat | null {
+  if (!v || typeof v !== 'object') return null;
+  const o = v as Record<string, unknown>;
+  if (typeof o.at !== 'number' || !Number.isFinite(o.at) || typeof o.healthy !== 'boolean') return null;
+  return { at: o.at, healthy: o.healthy, publicMode: typeof o.publicMode === 'boolean' ? o.publicMode : null };
+}
+
+export interface EngineStatus {
+  venues: { venue: string; lastMs: number | null; ageMs: number | null; stale: boolean }[];
+  online: boolean;
+  /** The engine's own health flag; null when there is no heartbeat. */
+  healthy: boolean | null;
+  heartbeatAt: number | null;
+  publicMode: boolean;
+  publicModeSource: 'engine' | 'web env';
+}
+
+/**
+ * A venue is stale when now − last > staleFeedMs + the 5 s write cadence.
+ * PUBLIC_MODE comes from the engine's heartbeat, falling back to the web's own env (labelled as such).
+ */
+export function engineStatus(
+  feeds: Record<string, number | null>,
+  heartbeat: Heartbeat | null,
+  now: number,
+  envPublicMode: boolean,
+): EngineStatus {
+  const limit = config.staleFeedMs + ENGINE_WRITE_CADENCE_MS;
+  const venues = Object.entries(feeds).map(([venue, lastMs]) => {
+    const ageMs = lastMs === null ? null : now - lastMs;
+    return { venue, lastMs, ageMs, stale: ageMs === null || ageMs > limit };
+  });
+  const fromEngine = heartbeat?.publicMode ?? null;
+  return {
+    venues,
+    online: !!heartbeat && now - heartbeat.at <= ENGINE_OFFLINE_MS,
+    healthy: heartbeat?.healthy ?? null,
+    heartbeatAt: heartbeat?.at ?? null,
+    publicMode: fromEngine ?? envPublicMode,
+    publicModeSource: fromEngine === null ? 'web env' : 'engine',
+  };
+}
 
 const r2 = (x: number) => Math.round(x * 100) / 100;
 const r4 = (x: number) => Math.round(x * 10000) / 10000;
@@ -36,12 +94,14 @@ export interface HoldVsScalpRow {
   n: number;
   /** Hold-to-settle P&L, $100 stakes. */
   holdPnl: number;
+  /** Settled calls left out because they had no 10 s fill (pnl null). */
+  missingFill: number;
   rules: Record<string, { n: number; pnl: number }>;
 }
 
 const GRADE_ORDER = ['A+', 'A', 'B'];
 
-/** Hold P&L vs each shadow-scalp rule's P&L, per grade × market (spec §5.8; admin only). */
+/** Hold P&L vs each shadow-scalp rule's P&L, per grade × market (spec §5.8; admin only). Calls without a fill are skipped. */
 export function holdVsScalp(
   calls: readonly { id: string; grade: string; kind: string; outcome: string | null; pnlUsd: number | null }[],
   scalps: readonly { calloutId: string; ruleId: string; pnlUsd: number }[],
@@ -52,9 +112,14 @@ export function holdVsScalp(
   for (const c of calls) {
     if (c.outcome !== 'WIN' && c.outcome !== 'LOSS') continue;
     const key = `${c.grade}|${c.kind}`;
-    const g = groups.get(key) ?? { grade: c.grade, kind: c.kind, n: 0, holdPnl: 0, rules: {} };
+    const g = groups.get(key) ?? { grade: c.grade, kind: c.kind, n: 0, holdPnl: 0, missingFill: 0, rules: {} };
+    groups.set(key, g);
+    if (c.pnlUsd === null) {
+      g.missingFill += 1;
+      continue;
+    }
     g.n += 1;
-    g.holdPnl = r2(g.holdPnl + (c.pnlUsd ?? 0));
+    g.holdPnl = r2(g.holdPnl + c.pnlUsd);
     for (const s of byCall.get(c.id) ?? []) {
       const rule = (g.rules[s.ruleId] ??= { n: 0, pnl: 0 });
       rule.n += 1;

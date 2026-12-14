@@ -7,6 +7,7 @@ import {
   type PlanChange,
   type PriceKey,
 } from './provider';
+import { siteUrl } from '../site';
 
 export interface StripeDeps {
   stripe: Stripe;
@@ -22,8 +23,10 @@ const PRICE_ENV: Record<PriceKey, string> = {
   pro_yearly: 'STRIPE_PRICE_PRO_YEARLY',
 };
 
-/** Statuses that keep Pro access (until the period end; planFor enforces the date). */
-const PRO_STATUSES = new Set<Stripe.Subscription.Status>(['active', 'trialing', 'past_due']);
+/** Statuses that keep Pro access (until the period end; planFor enforces the date). past_due is free. */
+const PRO_STATUSES = new Set<Stripe.Subscription.Status>(['active', 'trialing']);
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function idOf(v: string | { id: string } | null | undefined): string | undefined {
   if (!v) return undefined;
@@ -37,11 +40,16 @@ function periodEnd(sub: Stripe.Subscription): Date | null {
   return typeof sec === 'number' ? new Date(sec * 1000) : null;
 }
 
-function fromSubscription(sub: Stripe.Subscription, deleted: boolean): PlanChange | null {
-  const userId = sub.metadata?.userId;
+/** Maps a subscription as Stripe sees it NOW (always re-retrieved, never a webhook snapshot). */
+function fromSubscription(sub: Stripe.Subscription, fallbackUserId?: string | null): PlanChange | null {
+  const userId = sub.metadata?.userId || fallbackUserId || undefined;
   if (!userId) return null;
+  if (!UUID.test(userId)) {
+    console.warn('stripe webhook: ignoring subscription %s with malformed metadata.userId', sub.id);
+    return null;
+  }
   const customerId = idOf(sub.customer);
-  const pro = !deleted && PRO_STATUSES.has(sub.status);
+  const pro = PRO_STATUSES.has(sub.status);
   return {
     userId,
     plan: pro ? 'pro' : 'free',
@@ -89,20 +97,19 @@ export function createStripeProvider(deps: () => StripeDeps): PaymentProvider {
       } catch (e) {
         throw new InvalidSignatureError((e as Error).message);
       }
+      // Events can arrive late, twice or out of order: always re-read the subscription's current state.
       switch (event.type) {
         case 'checkout.session.completed': {
           const s = event.data.object;
-          const userId = s.client_reference_id ?? s.metadata?.userId;
           const subId = idOf(s.subscription);
-          if (s.mode !== 'subscription' || !userId || !subId) return null;
+          if (s.mode !== 'subscription' || !subId || s.payment_status === 'unpaid') return null;
           const sub = await d.stripe.subscriptions.retrieve(subId);
-          const customerId = idOf(s.customer) ?? idOf(sub.customer);
-          return { userId, plan: 'pro', until: periodEnd(sub), ...(customerId ? { customerId } : {}) };
+          return fromSubscription(sub, s.client_reference_id ?? s.metadata?.userId);
         }
+        case 'customer.subscription.created':
         case 'customer.subscription.updated':
-          return fromSubscription(event.data.object, false);
         case 'customer.subscription.deleted':
-          return fromSubscription(event.data.object, true);
+          return fromSubscription(await d.stripe.subscriptions.retrieve(event.data.object.id));
         default:
           return null;
       }
@@ -122,7 +129,7 @@ function envDeps(): StripeDeps {
     stripe: client,
     webhookSecret,
     prices: { pro_monthly: process.env.STRIPE_PRICE_PRO_MONTHLY, pro_yearly: process.env.STRIPE_PRICE_PRO_YEARLY },
-    siteUrl: (process.env.NEXT_PUBLIC_SITE_URL ?? 'http://localhost:3000').replace(/\/$/, ''),
+    siteUrl: siteUrl(),
     customerIdFor: async (userId) => {
       const [{ getDb }, { getProfile }] = await Promise.all([import('../db/client'), import('../profiles')]);
       const db = getDb();

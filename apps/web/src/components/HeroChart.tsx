@@ -43,7 +43,7 @@ export function HeroChart({ bars, calls }: { bars: MiniBar[]; calls: PublicCall[
       <svg viewBox={`0 0 ${W} ${H}`} className="h-auto w-full" role="img" aria-label={sample ? 'Sample Bitcoin price line' : 'Bitcoin price, last hour, with delayed callouts'}>
         <defs>
           <linearGradient id="hc-fill" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#8B5CF6" stopOpacity="0.35" />
+            <stop offset="0%" stopColor="#8B5CF6" stopOpacity="0.16" />
             <stop offset="100%" stopColor="#8B5CF6" stopOpacity="0" />
           </linearGradient>
           <linearGradient id="hc-line" x1="0" y1="0" x2="1" y2="0">
@@ -52,7 +52,7 @@ export function HeroChart({ bars, calls }: { bars: MiniBar[]; calls: PublicCall[
           </linearGradient>
         </defs>
         {[0.25, 0.5, 0.75].map((f) => (
-          <line key={f} x1={0} x2={W} y1={H * f} y2={H * f} stroke="#2A1C45" strokeDasharray="3 6" />
+          <line key={f} x1={0} x2={W} y1={H * f} y2={H * f} stroke="rgba(255,255,255,0.07)" strokeDasharray="3 6" />
         ))}
         <path d={s.area} fill="url(#hc-fill)" />
         <path d={s.line} fill="none" stroke="url(#hc-line)" strokeWidth={2.5} strokeLinejoin="round" strokeLinecap="round" />
