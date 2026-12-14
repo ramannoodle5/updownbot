@@ -5,9 +5,9 @@ import {
   CandlestickSeries, ColorType, createChart, createSeriesMarkers, CrosshairMode, HistogramSeries, LineStyle,
   type IChartApi, type IPriceLine, type ISeriesApi, type ISeriesMarkersPluginApi, type Time, type UTCTimestamp,
 } from 'lightweight-charts';
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ResultSummary } from '../../../../engine/src/bus.ts';
-import { buildMarkers, CHART_COLORS, toCandles, toVolume } from '../../lib/chartData';
+import { buildMarkers, CHART_COLORS, chartPalette, toCandles, toVolume, withAlpha, type ChartPalette } from '../../lib/chartData';
 import { cn } from '../../lib/cn';
 import type { CallState } from '../../lib/live';
 import { WindowLines } from './windowLines';
@@ -53,26 +53,31 @@ export function priceToBeatTitle(est: boolean): string {
 export function LiveChart({ kind, bars, interval, window, priceToBeat, priceToBeatEst, calls, results, className }: LiveChartProps) {
   const el = useRef<HTMLDivElement>(null);
   const api = useRef<Api | null>(null);
+  const [palette, setPalette] = useState<ChartPalette>(CHART_COLORS);
   const intervalSec = interval === '15s' ? 15 : 60;
-  const markers = useMemo(() => buildMarkers(calls, results, intervalSec, kind), [calls, results, intervalSec, kind]);
+  const markers = useMemo(() => buildMarkers(calls, results, intervalSec, kind, palette), [calls, results, intervalSec, kind, palette]);
 
   useEffect(() => {
     const node = el.current;
     if (!node) return;
+    // Theme tokens, read from CSS so the chart follows globals.css.
+    const css = getComputedStyle(document.documentElement);
+    const P = chartPalette((name) => css.getPropertyValue(name));
+    setPalette(P);
     const chart = createChart(node, {
       autoSize: true,
       layout: {
         background: { type: ColorType.Solid, color: 'transparent' },
-        textColor: CHART_COLORS.muted,
+        textColor: P.muted,
         fontFamily: 'Inter, ui-sans-serif, system-ui, sans-serif',
         attributionLogo: true,
-        panes: { separatorColor: CHART_COLORS.border, enableResize: false },
+        panes: { separatorColor: P.border, enableResize: false },
       },
-      grid: { vertLines: { color: CHART_COLORS.grid }, horzLines: { color: CHART_COLORS.grid } },
+      grid: { vertLines: { color: withAlpha(P.border, 0.45) }, horzLines: { color: withAlpha(P.border, 0.45) } },
       crosshair: { mode: CrosshairMode.Normal },
-      rightPriceScale: { borderColor: CHART_COLORS.border },
+      rightPriceScale: { borderColor: P.border },
       timeScale: {
-        borderColor: CHART_COLORS.border,
+        borderColor: P.border,
         timeVisible: true,
         rightOffset: 6,
         tickMarkFormatter: (t: Time) => (typeof t === 'number' ? hhmm(t, false) : null),
@@ -80,19 +85,20 @@ export function LiveChart({ kind, bars, interval, window, priceToBeat, priceToBe
       localization: { timeFormatter: (t: Time) => (typeof t === 'number' ? hhmm(t, true) : '') },
     });
     const candles = chart.addSeries(CandlestickSeries, {
-      upColor: CHART_COLORS.upSolid,
-      borderUpColor: CHART_COLORS.up,
-      wickUpColor: CHART_COLORS.up,
-      downColor: CHART_COLORS.down,
-      borderDownColor: CHART_COLORS.down,
-      wickDownColor: CHART_COLORS.down,
+      upColor: P.upSolid,
+      borderUpColor: P.up,
+      wickUpColor: P.up,
+      downColor: P.down,
+      borderDownColor: P.down,
+      wickDownColor: P.down,
       priceFormat: { type: 'price', precision: 2, minMove: 0.01 },
     });
     const vol = { priceFormat: { type: 'volume' as const }, priceLineVisible: false, lastValueVisible: false };
-    const buy = chart.addSeries(HistogramSeries, { ...vol, color: CHART_COLORS.buyVol }, 1);
-    const sell = chart.addSeries(HistogramSeries, { ...vol, color: CHART_COLORS.sellVol }, 1);
+    const buy = chart.addSeries(HistogramSeries, { ...vol, color: withAlpha(P.upSolid, 0.7) }, 1);
+    const sell = chart.addSeries(HistogramSeries, { ...vol, color: withAlpha(P.muted, 0.4) }, 1);
     chart.panes()[1]?.setStretchFactor(0.28);
-    const lines = new WindowLines();
+    buy.priceScale().applyOptions({ scaleMargins: { top: 0.15, bottom: 0.05 } });
+    const lines = new WindowLines(P);
     candles.attachPrimitive(lines);
     api.current = { chart, candles, buy, sell, markers: createSeriesMarkers(candles, []), lines, ptb: null, drawn: null };
     return () => {
@@ -133,13 +139,13 @@ export function LiveChart({ kind, bars, interval, window, priceToBeat, priceToBe
     if (a.ptb) a.candles.removePriceLine(a.ptb);
     a.ptb = priceToBeat === null ? null : a.candles.createPriceLine({
       price: priceToBeat,
-      color: CHART_COLORS.up,
+      color: palette.up,
       lineWidth: 1,
       lineStyle: LineStyle.Dashed,
       axisLabelVisible: true,
       title: priceToBeatTitle(priceToBeatEst),
     });
-  }, [priceToBeat, priceToBeatEst]);
+  }, [priceToBeat, priceToBeatEst, palette]);
 
   useEffect(() => {
     api.current?.markers.setMarkers(markers.map((m) => ({ ...m, time: ts(m.time) })));

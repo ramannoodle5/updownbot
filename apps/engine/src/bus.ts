@@ -3,12 +3,16 @@ import type { Bar, Direction, Grade, MarketKind, MarketWindow, PublishedCall } f
 
 /**
  * Live messages for the website (the gateway relays them). `scan` deliberately carries no
- * probability or edge: only the indicator tally and the grade.
+ * probability or edge: only the indicator tally, the grade and the current Polymarket best asks
+ * (null when unreadable), so a Pro panel can show the live "Polymarket now" check.
  */
 export type LiveMessage =
   | { t: 'bar'; kind: '1s'; bar: Bar }
   | { t: 'window'; window: MarketWindow; priceToBeat: number | null; priceToBeatEst: boolean }
-  | { t: 'scan'; kind: MarketKind; agree: number; total: number; direction: Direction; grade: Grade }
+  | {
+      t: 'scan'; kind: MarketKind; agree: number; total: number; direction: Direction; grade: Grade;
+      askUp: number | null; askDown: number | null;
+    }
   /** `public` is false in paper mode (PUBLIC_MODE != 'true'): admins only. */
   | { t: 'callout'; call: PublishedCall; public: boolean }
   | { t: 'event'; callId: string; type: 'WARNING' | 'LOCK_IN'; value: number }

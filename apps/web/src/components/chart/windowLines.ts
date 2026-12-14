@@ -3,16 +3,16 @@ import type {
   IChartApiBase, IPrimitivePaneRenderer, IPrimitivePaneView, ISeriesPrimitive, Logical, PrimitivePaneViewZOrder,
   SeriesAttachedParameter, Time,
 } from 'lightweight-charts';
-import { CHART_COLORS, logicalForTime } from '../../lib/chartData';
+import { logicalForTime, withAlpha, type ChartPalette } from '../../lib/chartData';
 
 type Target = Parameters<IPrimitivePaneRenderer['draw']>[0];
 
 interface Xs { start: number | null; end: number | null }
 
 /**
- * Series primitive: vertical dashed lines at the window's start and close, with the window lightly
- * shaded, drawn behind the candles. The close line usually sits in the future, so positions come
- * from logical (bar index) coordinates, which extrapolate past the last bar.
+ * Series primitive: vertical dashed lines at the window's start and close, drawn behind the
+ * candles. The close line usually sits in the future, so positions come from logical (bar index)
+ * coordinates, which extrapolate past the last bar.
  */
 export class WindowLines implements ISeriesPrimitive<Time> {
   private chart: IChartApiBase<Time> | null = null;
@@ -21,6 +21,8 @@ export class WindowLines implements ISeriesPrimitive<Time> {
   private bars: readonly Bar[] = [];
   private intervalSec = 60;
   private xs: Xs = { start: null, end: null };
+
+  constructor(private readonly palette: Pick<ChartPalette, 'up' | 'muted'>) {}
 
   private readonly view: IPrimitivePaneView = {
     zOrder: (): PrimitivePaneViewZOrder => 'bottom',
@@ -67,24 +69,24 @@ export class WindowLines implements ISeriesPrimitive<Time> {
     if (start === null && end === null) return;
     target.useBitmapCoordinateSpace(({ context: ctx, horizontalPixelRatio: hr, verticalPixelRatio: vr, bitmapSize }) => {
       const h = bitmapSize.height;
-      if (start !== null && end !== null) {
-        ctx.fillStyle = 'rgba(139, 92, 246, 0.06)';
-        ctx.fillRect(Math.round(start * hr), 0, Math.max(0, Math.round((end - start) * hr)), h);
-      }
       ctx.save();
-      ctx.strokeStyle = 'rgba(167, 139, 250, 0.55)';
+      ctx.strokeStyle = withAlpha(this.palette.up, 0.5);
       ctx.lineWidth = Math.max(1, Math.floor(hr));
       ctx.setLineDash([4 * hr, 4 * hr]);
       ctx.font = `${Math.round(11 * vr)}px ui-sans-serif, system-ui, sans-serif`;
-      ctx.fillStyle = CHART_COLORS.muted;
-      for (const [x, label] of [[start, 'window start'], [end, 'close']] as const) {
+      ctx.fillStyle = this.palette.muted;
+      // Staggered labels: a 5m window is only five 1m candles wide.
+      for (const [x, label, row] of [[start, 'window start', 1], [end, 'close', 2]] as const) {
         if (x === null) continue;
         const px = Math.round(x * hr) + 0.5;
         ctx.beginPath();
         ctx.moveTo(px, 0);
         ctx.lineTo(px, h);
         ctx.stroke();
-        ctx.fillText(label, px + 4 * hr, 14 * vr);
+        // Right of the line, or left of it when that would run off the pane.
+        const tw = ctx.measureText(label).width;
+        const lx = px + 4 * hr + tw > bitmapSize.width ? px - 4 * hr - tw : px + 4 * hr;
+        ctx.fillText(label, lx, 14 * row * vr);
       }
       ctx.restore();
     });

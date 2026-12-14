@@ -2,6 +2,7 @@ import 'server-only';
 import { and, count, desc, eq, gte, inArray, isNotNull, lte, type SQL } from 'drizzle-orm';
 import type { WebDb } from '../db/client';
 import { callouts, dailyHashes } from '../db/schema';
+import type { TodayRow } from '../dash';
 import { publicCutoff, SHOWN_GRADES, type ShownGrade, type StatRow } from '../stats';
 
 /**
@@ -164,4 +165,13 @@ export type DailyHash = typeof dailyHashes.$inferSelect;
 
 export async function listDailyHashes(db: WebDb, limit: number): Promise<DailyHash[]> {
   return db.select().from(dailyHashes).orderBy(desc(dailyHashes.day)).limit(limit);
+}
+
+/** Today's (UTC) settled public calls, for the dashboard's "today" line (live results are merged in on the client). */
+export async function todayPublicResults(db: WebDb, now = new Date()): Promise<TodayRow[]> {
+  const dayStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  const rows = await db.select({ id: callouts.id, grade: callouts.grade, outcome: callouts.outcome, publishedAt: callouts.publishedAt })
+    .from(callouts)
+    .where(and(visible(now), gte(callouts.publishedAt, dayStart), isNotNull(callouts.outcome)));
+  return rows.map((r) => ({ id: r.id, grade: r.grade, outcome: r.outcome, publishedSec: Math.floor(r.publishedAt.getTime() / 1000), public: true }));
 }

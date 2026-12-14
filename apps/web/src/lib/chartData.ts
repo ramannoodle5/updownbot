@@ -2,7 +2,12 @@ import type { Bar, MarketKind } from '@dexup/core';
 import type { CallState, Outcome } from './live';
 import type { ResultSummary } from '../../../engine/src/bus.ts';
 
-/** Chart colors (spec §6.3): UP uses the bright violet, DOWN the rose, so direction is never purple alone. */
+/**
+ * Chart colors. Canvas needs real color strings, so the chart reads the theme tokens from CSS at
+ * runtime (`chartPalette`); these are only the fallbacks (spec §6.3 values). Purple is kept for the
+ * accent: UP candles, markers, the price-to-beat line and buy volume. UP uses violet and DOWN rose,
+ * so direction is never told by purple alone.
+ */
 export const CHART_COLORS = {
   up: '#A78BFA',
   upSolid: '#8B5CF6',
@@ -10,10 +15,31 @@ export const CHART_COLORS = {
   text: '#EDE9FE',
   muted: '#A194C7',
   border: '#2A1C45',
-  grid: 'rgba(42, 28, 69, 0.45)',
-  sellVol: 'rgba(161, 148, 199, 0.45)',
-  buyVol: 'rgba(139, 92, 246, 0.75)',
 } as const;
+
+export type ChartPalette = { -readonly [K in keyof typeof CHART_COLORS]: string };
+
+/** `#rrggbb` (or `#rgb`) with an alpha; other color strings are returned unchanged. */
+export function withAlpha(color: string, a: number): string {
+  const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(color.trim());
+  if (!m) return color;
+  const h = m[1]!.length === 3 ? [...m[1]!].map((c) => c + c).join('') : m[1]!;
+  const n = Number.parseInt(h, 16);
+  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${a})`;
+}
+
+/** Theme tokens (`--color-*`) as chart colors; `read` returns '' for an unset variable. */
+export function chartPalette(read: (cssVar: string) => string): ChartPalette {
+  const v = (name: string, fallback: string) => read(name).trim() || fallback;
+  return {
+    up: v('--color-accent-bright', CHART_COLORS.up),
+    upSolid: v('--color-accent', CHART_COLORS.upSolid),
+    down: v('--color-down', CHART_COLORS.down),
+    text: v('--color-text', CHART_COLORS.text),
+    muted: v('--color-muted', CHART_COLORS.muted),
+    border: v('--color-border', CHART_COLORS.border),
+  };
+}
 
 export interface Candle { time: number; open: number; high: number; low: number; close: number }
 export interface VolPoint { time: number; value: number }
@@ -57,6 +83,7 @@ export function buildMarkers(
   results: readonly ResultSummary[],
   intervalSec: number,
   kind: MarketKind,
+  colors: Pick<ChartPalette, 'up' | 'down'> = CHART_COLORS,
 ): CallMarker[] {
   const byId = new Map<string, { publishedSec: number; direction: 'UP' | 'DOWN'; grade: string; outcome: Outcome | null }>();
   for (const r of results) {
@@ -81,7 +108,7 @@ export function buildMarkers(
         time: Math.floor(m.publishedSec / intervalSec) * intervalSec,
         position: up ? 'belowBar' : 'aboveBar',
         shape: up ? 'arrowUp' : 'arrowDown',
-        color: up ? CHART_COLORS.up : CHART_COLORS.down,
+        color: up ? colors.up : colors.down,
         text: markerText(m.grade, m.outcome),
       } satisfies CallMarker;
     })

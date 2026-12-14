@@ -163,7 +163,7 @@ describe('Gateway', () => {
     const free = await s.connect(await token(FREE));
     const c = call('c1', NOW);
     s.bus.publish({ t: 'callout', call: c, public: true });
-    s.bus.publish({ t: 'scan', kind: '5m', agree: 20, total: 31, direction: 'UP', grade: 'A' });
+    s.bus.publish({ t: 'scan', kind: '5m', agree: 20, total: 31, direction: 'UP', grade: 'A', askUp: 0.55, askDown: 0.47 });
     s.bus.publish({ t: 'event', callId: 'c1', type: 'WARNING', value: 0.4 });
     s.bus.publish({ t: 'bar', kind: '1s', bar: bar(NOW) });
     await s.settle(pro, free);
@@ -247,7 +247,7 @@ describe('Gateway', () => {
     await pro.waitFor('plan', (m) => m.plan === 'free');
     expect(pro.of('snapshot')).toHaveLength(2); // a fresh snapshot follows the plan change
     s.bus.publish({ t: 'callout', call: call('after', NOW), public: true });
-    s.bus.publish({ t: 'scan', kind: '5m', agree: 20, total: 31, direction: 'UP', grade: 'A' });
+    s.bus.publish({ t: 'scan', kind: '5m', agree: 20, total: 31, direction: 'UP', grade: 'A', askUp: 0.55, askDown: 0.47 });
     await s.settle(pro);
     expect(pro.of('callout')).toEqual([]);
     expect(pro.of('scan')).toEqual([]);
@@ -257,11 +257,27 @@ describe('Gateway', () => {
     expect(pro.of('plan')).toHaveLength(2);
   });
 
+  it('pro scan includes asks; free scan absent', async () => {
+    const s = setup();
+    const pro = await s.connect(await token(PRO));
+    const free = await s.connect(await token(FREE));
+    const anon = await s.connect(null);
+    s.bus.publish({ t: 'scan', kind: '15m', agree: 18, total: 31, direction: 'DOWN', grade: 'B', askUp: 0.41, askDown: 0.6 });
+    s.bus.publish({ t: 'scan', kind: '5m', agree: 12, total: 31, direction: 'UP', grade: 'C', askUp: null, askDown: null });
+    await s.settle(pro, free, anon);
+    expect(pro.of('scan')).toEqual([
+      { t: 'scan', kind: '15m', agree: 18, total: 31, direction: 'DOWN', grade: 'B', askUp: 0.41, askDown: 0.6 },
+      { t: 'scan', kind: '5m', agree: 12, total: 31, direction: 'UP', grade: 'C', askUp: null, askDown: null },
+    ]);
+    expect(free.of('scan')).toEqual([]);
+    expect(anon.of('scan')).toEqual([]);
+  });
+
   it('paper mode: scan goes to admins only', async () => {
     const s = setup({ publicMode: false });
     const admin = await s.connect(await token(ADMIN));
     const pro = await s.connect(await token(PRO));
-    s.bus.publish({ t: 'scan', kind: '5m', agree: 20, total: 31, direction: 'UP', grade: 'A' });
+    s.bus.publish({ t: 'scan', kind: '5m', agree: 20, total: 31, direction: 'UP', grade: 'A', askUp: 0.55, askDown: 0.47 });
     await s.settle(admin, pro);
     expect(admin.of('scan')).toHaveLength(1);
     expect(pro.of('scan')).toEqual([]);

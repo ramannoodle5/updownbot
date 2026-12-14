@@ -1,0 +1,209 @@
+// @vitest-environment jsdom
+import type { MarketWindow, PublishedCall } from '@dexup/core';
+import { cleanup, render, screen, within } from '@testing-library/react';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { ResultSummary } from '../../engine/src/bus.ts';
+import { AgreementMeter } from '../src/components/dash/AgreementMeter';
+import { CalloutPanel } from '../src/components/dash/CalloutPanel';
+import { IndicatorDrawer } from '../src/components/dash/IndicatorDrawer';
+import { MarketTabs } from '../src/components/dash/MarketTabs';
+import { RecentResults } from '../src/components/dash/RecentResults';
+import { ScanningPanel } from '../src/components/dash/ScanningPanel';
+import { TodayStats } from '../src/components/dash/TodayStats';
+import { askFor, centsFloor, formatTodayStats, mergeTodayRows, todayStats, type TodayRow } from '../src/lib/dash';
+import { parsePushBody } from '../src/lib/pushSub';
+import { DEFAULT_PREFS, loadPrefs, savePrefs, shouldAlert, vapidKeyBytes } from '../src/lib/alerts';
+
+afterEach(cleanup);
+
+const NOW = 1_800_000_000 - (1_800_000_000 % 86_400) + 12 * 3600; // noon UTC
+const w5: MarketWindow = { kind: '5m', start: NOW - 60, end: NOW + 240, slug: `btc-updown-5m-${NOW - 60}` };
+
+const call = (over: Partial<PublishedCall> = {}): PublishedCall => ({
+  id: w5.slug, window: w5, publishedSec: NOW - 40, direction: 'UP', grade: 'A+', p: 0.72, agree: 27,
+  reasons: ['Heavy buying in the last minute', 'Price is above VWAP', 'RSI reclaimed 50', 'not shown'],
+  askAtPublish: 0.55, maxPrice: 0.64, edge: 0.13, priceToBeat: 100_000, modelVersion: 'v1',
+  votes: { cvd1m: 0.8, rsi: -0.4 }, ...over,
+});
+
+const active = (over: Partial<PublishedCall> = {}) => ({ call: call(over), public: true, outcome: null });
+
+describe('CalloutPanel', () => {
+  it("CalloutPanel shows 'worth it up to 64¢' and ✓ when ask 55", () => {
+    render(<CalloutPanel active={active()} events={[]} ask={0.55} />);
+    expect(screen.getByText('worth it up to 64¢')).toBeTruthy();
+    expect(screen.getByText('win chance 72%')).toBeTruthy();
+    const now = screen.getByTestId('poly-now');
+    expect(now.textContent).toContain('55¢');
+    expect(now.textContent).toContain('✓');
+    expect(screen.getByText('27 / 31 indicators')).toBeTruthy();
+    expect(screen.getByText('Heavy buying in the last minute')).toBeTruthy();
+    expect(screen.queryByText('not shown')).toBeNull();
+    expect(screen.getByLabelText('Grade A+')).toBeTruthy();
+    const link = screen.getByRole('link', { name: /Open on Polymarket/ });
+    expect(link.getAttribute('href')).toBe(`https://polymarket.com/event/${w5.slug}`);
+  });
+
+  it('shows ✗ when ask 70', () => {
+    render(<CalloutPanel active={active()} events={[]} ask={0.7} />);
+    const now = screen.getByTestId('poly-now');
+    expect(now.textContent).toContain('70¢');
+    expect(now.textContent).toContain('✗');
+    expect(now.textContent).not.toContain('✓');
+  });
+
+  it('hides the Polymarket row when no live ask is available', () => {
+    render(<CalloutPanel active={active()} events={[]} ask={null} />);
+    expect(screen.queryByTestId('poly-now')).toBeNull();
+  });
+
+  it('warning banner appears on WARNING event', () => {
+    const { rerender } = render(<CalloutPanel active={active()} events={[]} ask={0.55} />);
+    expect(screen.queryByRole('alert')).toBeNull();
+    rerender(<CalloutPanel active={active()} events={[{ callId: w5.slug, type: 'WARNING', value: 0.41 }]} ask={0.55} />);
+    expect(screen.getByRole('alert').textContent).toContain('Momentum turned against this call');
+  });
+
+  it('lock-in banner shows the bid', () => {
+    render(<CalloutPanel active={active({ direction: 'DOWN' })} events={[{ callId: w5.slug, type: 'LOCK_IN', value: 0.91 }]} ask={null} />);
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toContain('⚡');
+    expect(alert.textContent).toContain('91¢');
+  });
+
+  it('worth-it price rounds down, never overstating the limit', () => {
+    expect(centsFloor(0.64)).toBe('64¢');
+    expect(centsFloor(0.57)).toBe('57¢');
+    expect(centsFloor(0.649)).toBe('64¢');
+  });
+});
+
+describe('ScanningPanel', () => {
+  it('free user sees upgrade message, not a live call', () => {
+    render(<ScanningPanel entitled={false} paper={false} scan={null} />);
+    expect(screen.getByText('Live calls are for Pro. Free shows every call 15 minutes later.')).toBeTruthy();
+    expect(screen.getByRole('link', { name: /Go Pro/ }).getAttribute('href')).toBe('/pricing');
+    expect(screen.queryByText(/win chance/)).toBeNull();
+    expect(screen.queryByText(/Scanning/)).toBeNull();
+  });
+
+  it('Pro sees scanning with a live agreement meter', () => {
+    render(<ScanningPanel entitled paper={false} scan={{ t: 'scan', kind: '5m', agree: 19, total: 31, direction: 'DOWN', grade: 'C', askUp: 0.5, askDown: 0.5 }} />);
+    expect(screen.getByText('Scanning… no call worth taking yet')).toBeTruthy();
+    expect(screen.getByText('19 / 31 indicators')).toBeTruthy();
+    expect(screen.getByText(/leaning DOWN/)).toBeTruthy();
+  });
+
+  it('paper mode tells Pro users calls are not public yet', () => {
+    render(<ScanningPanel entitled paper scan={null} />);
+    expect(screen.getByText(/private testing/)).toBeTruthy();
+  });
+});
+
+describe('pieces', () => {
+  it('AgreementMeter', () => {
+    render(<AgreementMeter agree={27} total={31} />);
+    expect(screen.getByText('27 / 31 indicators')).toBeTruthy();
+    expect(screen.getByRole('meter').getAttribute('aria-valuenow')).toBe('27');
+  });
+
+  it('MarketTabs marks the selected market', () => {
+    render(<MarketTabs kind="15m" onChange={() => {}} />);
+    expect(screen.getByRole('tab', { name: 'BTC 15m' }).getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByRole('tab', { name: 'BTC 5m' }).getAttribute('aria-selected')).toBe('false');
+  });
+
+  it('RecentResults shows the last 10 for the market', () => {
+    const rs: ResultSummary[] = Array.from({ length: 14 }, (_, i) => ({
+      id: `r${i}`, kind: i === 0 ? '15m' : '5m', slug: `r${i}`, windowStart: 0, windowEnd: 300, publishedSec: NOW - i * 300,
+      direction: 'UP', grade: 'A', p: 0.7, askAtPublish: 0.5, entryFill: null, priceToBeat: 1,
+      outcome: i % 3 === 0 ? 'LOSS' : 'WIN', pnlUsd: null, public: true,
+    }));
+    render(<RecentResults results={rs} kind="5m" />);
+    const list = screen.getByRole('list', { name: 'Recent results' });
+    expect(within(list).getAllByRole('listitem')).toHaveLength(10);
+    expect(list.textContent).toContain('✅');
+    expect(list.textContent).toContain('❌');
+  });
+
+  it('IndicatorDrawer lists all 31 votes in four groups', () => {
+    render(<IndicatorDrawer votes={{ cvd1m: 0.8 }} />);
+    expect(screen.getAllByRole('meter')).toHaveLength(31);
+    for (const g of ['Order flow', 'Trend', 'Momentum', 'Volatility']) expect(screen.getByText(g)).toBeTruthy();
+  });
+});
+
+describe('today stats', () => {
+  const row = (id: string, grade: string, outcome: TodayRow['outcome'], publishedSec = NOW - 600, pub = true): TodayRow =>
+    ({ id, grade, outcome, publishedSec, public: pub });
+
+  it('counts wins / settled per grade for today, excluding VOID, hidden and yesterday', () => {
+    const rows = [
+      row('a', 'A+', 'WIN'), row('b', 'A+', 'LOSS'), row('c', 'A+', 'VOID'), row('d', 'A', 'WIN'),
+      row('e', 'B', 'WIN', NOW - 13 * 3600), // yesterday (UTC)
+      row('f', 'B', 'WIN', NOW - 60, false), // paper mode call
+    ];
+    const s = todayStats(rows, NOW);
+    expect(s).toEqual({ 'A+': { wins: 1, settled: 2 }, A: { wins: 1, settled: 1 }, B: { wins: 0, settled: 0 } });
+    expect(formatTodayStats(s)).toBe('A+ 1/2 · A 1/1 · B 0/0');
+  });
+
+  it('merges server rows with live results without double counting', () => {
+    const live: ResultSummary[] = [{
+      id: 'a', kind: '5m', slug: 'a', windowStart: 0, windowEnd: 0, publishedSec: NOW - 600, direction: 'UP', grade: 'A+',
+      p: 0.7, askAtPublish: 0.5, entryFill: null, priceToBeat: 1, outcome: 'WIN', pnlUsd: null, public: true,
+    }];
+    const merged = mergeTodayRows([row('a', 'A+', 'WIN'), row('z', 'B', 'LOSS')], live);
+    expect(merged.map((r) => r.id).sort()).toEqual(['a', 'z']);
+  });
+
+  it('TodayStats renders the line', () => {
+    render(<TodayStats rows={[row('a', 'A+', 'WIN')]} nowSec={NOW} />);
+    expect(screen.getByText('A+ 1/1 · A 0/0 · B 0/0')).toBeTruthy();
+  });
+});
+
+describe('askFor', () => {
+  it('picks the called side ask from the scan of the same market', () => {
+    const scan = { t: 'scan' as const, kind: '5m' as const, agree: 1, total: 31, direction: 'UP' as const, grade: 'B' as const, askUp: 0.55, askDown: 0.47 };
+    expect(askFor(scan, 'UP')).toBe(0.55);
+    expect(askFor(scan, 'DOWN')).toBe(0.47);
+    expect(askFor(null, 'UP')).toBeNull();
+  });
+});
+
+describe('parsePushBody', () => {
+  const sub = { endpoint: 'https://push.example.com/abc', keys: { p256dh: 'BPk', auth: 'xyz' } };
+  it('accepts a browser subscription', () => {
+    expect(parsePushBody({ subscription: sub, aPlusOnly: true })).toEqual({ ...sub, aPlusOnly: true });
+    expect(parsePushBody({ subscription: sub })).toEqual({ ...sub, aPlusOnly: false });
+  });
+  it('rejects anything else', () => {
+    expect(parsePushBody(null)).toBeNull();
+    expect(parsePushBody({ subscription: { ...sub, endpoint: 'http://insecure.example.com' } })).toBeNull();
+    expect(parsePushBody({ subscription: { ...sub, keys: { p256dh: 1, auth: 'x' } } })).toBeNull();
+    expect(parsePushBody({ subscription: { ...sub, endpoint: `https://x.example.com/${'a'.repeat(3000)}` } })).toBeNull();
+  });
+});
+
+describe('alerts', () => {
+  it('sound respects the on/off and A+ only switches', () => {
+    expect(shouldAlert({ sound: true, push: false, aPlusOnly: false }, 'B')).toBe(true);
+    expect(shouldAlert({ sound: true, push: false, aPlusOnly: true }, 'A')).toBe(false);
+    expect(shouldAlert({ sound: true, push: false, aPlusOnly: true }, 'A+')).toBe(true);
+    expect(shouldAlert({ sound: false, push: true, aPlusOnly: false }, 'A+')).toBe(false);
+  });
+
+  it('prefs survive a reload and bad storage falls back to defaults', () => {
+    localStorage.clear();
+    expect(loadPrefs()).toEqual(DEFAULT_PREFS);
+    savePrefs({ sound: false, push: true, aPlusOnly: true });
+    expect(loadPrefs()).toEqual({ sound: false, push: true, aPlusOnly: true });
+    localStorage.setItem('dexup.alerts', '{not json');
+    expect(loadPrefs()).toEqual(DEFAULT_PREFS);
+  });
+
+  it('decodes the base64url VAPID key', () => {
+    expect([...vapidKeyBytes('AQID_w')]).toEqual([1, 2, 3, 255]);
+  });
+});

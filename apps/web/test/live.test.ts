@@ -1,7 +1,8 @@
 import { resample, type Bar, type MarketWindow, type PublishedCall } from '@dexup/core';
 import { describe, expect, it } from 'vitest';
 import type { ResultSummary, ServerMessage } from '../../engine/src/bus.ts';
-import { buildMarkers, logicalForTime, markerText, toCandles, toVolume } from '../src/lib/chartData';
+import { buildMarkers, CHART_COLORS, chartPalette, logicalForTime, markerText, toCandles, toVolume, withAlpha } from '../src/lib/chartData';
+import { DEFAULT_LIVE_URL, liveUrl } from '../src/lib/liveUrl';
 import { backoffMs, initialLive, reduceLive, selectLive, type LiveState } from '../src/lib/live';
 
 const T0 = 1_800_000_000 - (1_800_000_000 % 900); // aligned to 15 min
@@ -54,7 +55,7 @@ describe('reduceLive', () => {
     const w = win('5m', T0);
     const old = apply(initialLive, snapshot({ bars1s: seconds(T0 - 900, 30, 50), bars1m: [bar(T0 - 900, 50)] }),
       { t: 'callout', call: call(win('5m', T0 - 300)), public: true },
-      { t: 'scan', kind: '5m', agree: 20, total: 31, direction: 'UP', grade: 'B' });
+      { t: 'scan', kind: '5m', agree: 20, total: 31, direction: 'UP', grade: 'B', askUp: 0.5, askDown: 0.5 });
     const snap = snapshot({ calls: [{ call: call(w), public: true }], results: [summary(win('5m', T0 - 600), 'WIN')] });
     const s = reduceLive(old, snap);
     expect(s.ready).toBe(true);
@@ -168,9 +169,9 @@ describe('reduceLive', () => {
 
   it('plan, health and scan', () => {
     let s = apply(initialLive, { t: 'plan', plan: 'pro' }, snapshot(),
-      { t: 'scan', kind: '15m', agree: 19, total: 31, direction: 'DOWN', grade: 'B' },
+      { t: 'scan', kind: '15m', agree: 19, total: 31, direction: 'DOWN', grade: 'B', askUp: 0.4, askDown: 0.62 },
       { t: 'health', healthy: false });
-    expect(selectLive(s, '15m').scan).toMatchObject({ agree: 19, direction: 'DOWN' });
+    expect(selectLive(s, '15m').scan).toMatchObject({ agree: 19, direction: 'DOWN', askDown: 0.62 });
     expect(selectLive(s, '5m').scan).toBeNull();
     expect(selectLive(s, '5m').plan).toBe('pro');
     expect(s.healthy).toBe(false);
@@ -239,5 +240,23 @@ describe('chart data', () => {
     expect(logicalForTime(bars, T0 + 300, 60)).toBe(5);
     expect(logicalForTime(bars, T0 - 120, 60)).toBe(-2);
     expect(logicalForTime([], T0, 60)).toBeNull();
+  });
+});
+
+describe('theme and config', () => {
+  it('chart colors come from the theme tokens, with spec fallbacks', () => {
+    const p = chartPalette((v) => (v === '--color-accent' ? ' #7c3aed ' : ''));
+    expect(p.upSolid).toBe('#7c3aed');
+    expect(p.down).toBe(CHART_COLORS.down);
+    expect(withAlpha('#8b5cf6', 0.5)).toBe('rgba(139, 92, 246, 0.5)');
+    expect(withAlpha('#fff', 1)).toBe('rgba(255, 255, 255, 1)');
+    expect(withAlpha('rgb(1 2 3)', 0.5)).toBe('rgb(1 2 3)');
+  });
+
+  it('gateway URL comes from NEXT_PUBLIC_LIVE_URL, defaulting to the engine port', () => {
+    expect(liveUrl({})).toBe(DEFAULT_LIVE_URL);
+    expect(DEFAULT_LIVE_URL).toBe('ws://localhost:8080/live');
+    expect(liveUrl({ NEXT_PUBLIC_LIVE_URL: 'wss://live.dexup.example/live' })).toBe('wss://live.dexup.example/live');
+    expect(liveUrl({ NEXT_PUBLIC_LIVE_URL: 'javascript:alert(1)' })).toBe(DEFAULT_LIVE_URL);
   });
 });

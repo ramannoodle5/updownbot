@@ -1,46 +1,68 @@
+import type { MarketKind } from '@dexup/core';
 import type { Metadata } from 'next';
 import { redirect } from 'next/navigation';
 import { Suspense } from 'react';
-import { SetupNotice } from '../../components/SetupNotice';
-import { Button } from '../../components/ui/Button';
+import { Dashboard } from '../../components/dash/Dashboard';
 import { Card } from '../../components/ui/Card';
 import { Disclaimer } from '../../components/ui/Disclaimer';
 import { getViewer } from '../../lib/auth';
+import type { TodayRow } from '../../lib/dash';
+import { getDb } from '../../lib/db/client';
+import { publicMode } from '../../lib/env';
+import { liveUrl } from '../../lib/liveUrl';
+import { todayPublicResults } from '../../lib/queries/public';
 
 export const metadata: Metadata = { title: 'Dashboard' };
 
-// Placeholder behind login. The live chart and callout panel (Tasks 20–21) replace it.
-export default function AppPage() {
+type SP = Promise<Record<string, string | string[] | undefined>>;
+
+export default function AppPage({ searchParams }: { searchParams: SP }) {
   return (
-    <div className="mx-auto max-w-6xl px-5 py-14 sm:px-8">
-      <Suspense fallback={<Card className="h-72 animate-pulse" />}>
-        <AppGate />
+    <div className="mx-auto max-w-[1440px] px-4 py-6 sm:px-6 sm:py-8">
+      <Suspense fallback={<DashSkeleton />}>
+        <AppGate searchParams={searchParams} />
       </Suspense>
-      <Disclaimer className="mt-10" />
+      <footer className="mt-10 border-t border-border/70 pt-5">
+        <Disclaimer />
+      </footer>
     </div>
   );
 }
 
-async function AppGate() {
+async function today(): Promise<TodayRow[]> {
+  const db = getDb();
+  if (!db) return [];
+  try {
+    return await todayPublicResults(db);
+  } catch (err) {
+    console.error('dashboard: today stats query failed', err);
+    return [];
+  }
+}
+
+async function AppGate({ searchParams }: { searchParams: SP }) {
+  const sp = await searchParams;
+  const kind: MarketKind = sp.m === '15m' ? '15m' : '5m';
   const viewer = await getViewer();
-  if (!viewer.configured) return <SetupNotice what="the dashboard" />;
-  if (!viewer.userId) redirect('/login?next=/app');
-  const pro = viewer.plan === 'pro';
+  // Without Supabase (local dev) the dashboard connects as a guest and gets the free feed.
+  if (viewer.configured && !viewer.userId) redirect(`/login?next=${encodeURIComponent(`/app?m=${kind}`)}`);
   return (
-    <Card className="bg-grid relative overflow-hidden p-8 sm:p-12">
-      <div className="relative max-w-xl">
-        <p className="text-xs font-semibold uppercase tracking-[0.18em] text-accent-bright">Dashboard</p>
-        <h1 className="mt-3 text-3xl font-bold tracking-tight text-text sm:text-4xl">The live dashboard is on its way</h1>
-        <p className="mt-4 leading-relaxed text-muted">
-          This is where the live BTC chart and the callout panel will appear: which way, how strong, the most you should
-          pay and how long is left.{' '}
-          {pro ? 'As a Pro member you will see each call the moment it is posted.' : 'On the free plan, calls appear 15 minutes after they are posted.'}
-        </p>
-        <div className="mt-8 flex flex-wrap gap-3">
-          <Button href="/results">See the track record</Button>
-          {!pro ? <Button href="/pricing" variant="secondary">Go Pro for live calls</Button> : null}
-        </div>
-      </div>
-    </Card>
+    <Dashboard
+      initialKind={kind}
+      liveUrl={liveUrl()}
+      isAdmin={viewer.isAdmin}
+      paper={!publicMode()}
+      guest={!viewer.configured}
+      today={await today()}
+    />
+  );
+}
+
+function DashSkeleton() {
+  return (
+    <div className="grid gap-4 lg:grid-cols-[minmax(0,7fr)_minmax(0,3fr)]">
+      <Card className="h-[380px] animate-pulse sm:h-[500px] lg:h-[580px]" />
+      <Card className="h-80 animate-pulse" />
+    </div>
   );
 }

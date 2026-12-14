@@ -292,7 +292,7 @@ describe('Runner', () => {
     const scans = r.msgs.filter((m) => m.t === 'scan');
     expect(scans.length).toBe(61 * 2); // once per tick per kind
     for (const s of scans) {
-      expect(Object.keys(s).sort()).toEqual(['agree', 'direction', 'grade', 'kind', 't', 'total']);
+      expect(Object.keys(s).sort()).toEqual(['agree', 'askDown', 'askUp', 'direction', 'grade', 'kind', 't', 'total']);
       expect(s).not.toHaveProperty('p');
       expect(s).not.toHaveProperty('edge');
     }

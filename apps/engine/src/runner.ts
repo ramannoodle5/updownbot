@@ -296,7 +296,9 @@ export class Runner {
     for (const e of events) await this.handle(e, slot, nowSec, askUp, askDown);
 
     if (ev) {
-      this.deps.bus.publish({ t: 'scan', kind, agree: ev.agree, total: ev.total, direction: ev.direction, grade: ev.grade });
+      this.deps.bus.publish({
+        t: 'scan', kind, agree: ev.agree, total: ev.total, direction: ev.direction, grade: ev.grade, askUp, askDown,
+      });
     }
   }
 
