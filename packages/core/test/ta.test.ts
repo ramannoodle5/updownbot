@@ -120,4 +120,25 @@ describe('ta basics', () => {
     expect(last(s.dir)).toBe(-1);
     expect(last(s.line)).toBeGreaterThan(last(closes.map((c) => c)));
   });
+  it('supertrend flips on the bar whose close is below the current final lower band but above the previous one', () => {
+    const mk = (c: number, h = c + 0.1, l = c - 0.1) => bar(c, h, l);
+    const bars = Array.from({ length: 25 }, (_, i) => mk(100 + i * 0.1));
+    const lc = bars[24]!.c - 0.1;
+    bars.push(mk(lc, lc + 4, lc));
+    const s = ta.supertrend(bars, 10, 3);
+    expect(s.dir[24]).toBe(1);
+    expect(lc).toBeGreaterThan(s.line[24]!); // above the previous band
+    expect(lc).toBeLessThan(s.line[25]!); // below the new band
+    expect(s.dir[25]).toBe(-1);
+  });
+  it('warm-up dir is 0 for supertrend and psar', () => {
+    const bars = rising(30).map((c) => bar(c, c + 1, c - 1));
+    const s = ta.supertrend(bars, 10, 3);
+    s.line.forEach((v, i) => {
+      if (Number.isNaN(v)) expect(s.dir[i]).toBe(0);
+    });
+    expect(Number.isNaN(s.line[0]!)).toBe(true);
+    expect(ta.psar(bars, 0.02, 0.2).dir[0]).toBe(0);
+    expect(ta.psar(bars, 0.02, 0.2).dir[1]).toBe(1);
+  });
 });
