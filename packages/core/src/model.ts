@@ -74,11 +74,12 @@ export function buildFeatures(ctx: FeatureContext, votes: Record<string, number>
   f.fundingExt = d ? clamp(-Math.tanh(d.funding / 0.0005)) : 0;
 
   const timeLeftSec = ctx.window.end - ctx.nowSec;
-  // The model was trained on Binance-futures prices; live passes the futures close as refClose.
-  const lastClose = ctx.refClose ?? (ctx.bars1s.length ? ctx.bars1s[ctx.bars1s.length - 1]!.c : NaN);
+  // Trained on Binance-futures prices: live bar prices are futures prices while futures are fresh,
+  // and modelStrike is the futures twap60 at the window start (never the Chainlink price to beat).
+  const lastClose = ctx.bars1s.length ? ctx.bars1s[ctx.bars1s.length - 1]!.c : NaN;
   const distZ =
     Number.isFinite(atr1m) && atr1m > 0
-      ? clamp((lastClose - ctx.priceToBeat) / (atr1m * Math.sqrt(Math.max(timeLeftSec, 1) / 60)), 6)
+      ? clamp((lastClose - ctx.modelStrike) / (atr1m * Math.sqrt(Math.max(timeLeftSec, 1) / 60)), 6)
       : 0;
   f.distZ = distZ;
   f.timeLeftFrac = clamp((ctx.window.end - ctx.nowSec) / windowLenSec(ctx.window.kind));

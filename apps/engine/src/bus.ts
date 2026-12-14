@@ -13,6 +13,12 @@ export type LiveMessage =
   | {
       t: 'scan'; kind: MarketKind; agree: number; total: number; direction: Direction; grade: Grade;
       askUp: number | null; askDown: number | null;
+      /**
+       * Calibrated win chance in the leaning direction, and P(UP), for the "why no call" panel. Pro
+       * and admin sockets only: the gateway sends scans to no one else. The runner always sets both;
+       * optional for older engines.
+       */
+      p?: number; pUp?: number;
       /** The context is not yet like training (warm-up gate): no call can be published. */
       warming?: boolean;
     }

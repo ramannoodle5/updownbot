@@ -99,7 +99,7 @@ export function contextFor(bars1s: Bar[], book: BookSnapshot | null): FeatureCon
   const nowSec = last.t + 1;
   const window = windowFor('15m', last.t);
   const atStart = bars1s.find((b) => b.t >= window.start) ?? last;
-  return buildContext({ nowSec, window, priceToBeat: atStart.o, bars1s, book, deriv: null });
+  return buildContext({ nowSec, window, modelStrike: atStart.o, bars1s, book, deriv: null });
 }
 
 /**

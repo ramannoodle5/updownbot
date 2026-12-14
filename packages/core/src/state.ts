@@ -41,13 +41,20 @@ export interface WindowState {
   lockedIn: boolean;
   lastHiddenSec: number | null;
   noCall: boolean;
-  /** First non-null price-to-beat seen; fixed once scanning starts. */
+  /**
+   * First non-null price to beat seen (Chainlink, else the exchange estimate); fixed once scanning
+   * starts. Displayed and recorded on the call for settlement; the model's strike is separate
+   * (FeatureContext.modelStrike).
+   */
   priceToBeat: number | null;
 }
 
+/** Why an eligible eval was not published: grade below B, ask above config.maxAsk, or too little edge. */
+export type HiddenReason = 'grade' | 'maxAsk' | 'edge';
+
 export type EngineEvent =
   | { type: 'CALLOUT'; call: PublishedCall }
-  | { type: 'HIDDEN'; window: MarketWindow; eval: Evaluation; reason: 'grade' | 'edge' }
+  | { type: 'HIDDEN'; window: MarketWindow; eval: Evaluation; reason: HiddenReason }
   | { type: 'WARNING'; callId: string; p: number }
   | { type: 'LOCK_IN'; callId: string; bid: number }
   | { type: 'NO_CALL'; window: MarketWindow }
@@ -126,7 +133,7 @@ export function stepWindow(
 
   const wi = worthIt(ev.p, ask);
   if (!wi.pass) {
-    emitHidden(state, events, ev, 'edge', now);
+    emitHidden(state, events, ev, ask > config.maxAsk ? 'maxAsk' : 'edge', now);
     return { state, events };
   }
 
@@ -156,7 +163,7 @@ function emitHidden(
   state: WindowState,
   events: EngineEvent[],
   ev: Evaluation,
-  reason: 'grade' | 'edge',
+  reason: HiddenReason,
   now: number,
 ): void {
   if (state.lastHiddenSec !== null && now - state.lastHiddenSec < config.hiddenEverySec) return;

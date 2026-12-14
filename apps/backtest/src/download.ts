@@ -99,7 +99,9 @@ async function attemptDownload(url: string, dest: string, fetchFn: typeof fetch,
   if (!/^[0-9a-f]{64}$/.test(expected)) throw new HttpError(`${url}.CHECKSUM: unreadable checksum`, false);
 
   const res = await fetchFn(url, { signal: AbortSignal.timeout(o.zipTimeoutMs ?? 15 * 60_000) });
-  if (!res.ok || !res.body) throw fail(url, res.status);
+  if (!res.ok) throw fail(url, res.status);
+  // A 200 without a body is a dropped transfer: retry it.
+  if (!res.body) throw new HttpError(`${url}: HTTP ${res.status} with no body`, true);
   const part = `${dest}.part`;
   const hash = createHash('sha256');
   try {

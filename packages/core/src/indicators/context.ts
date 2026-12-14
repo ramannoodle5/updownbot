@@ -24,30 +24,42 @@ export interface DerivSnapshot {
 export interface FeatureContext {
   nowSec: number;
   window: MarketWindow;
-  priceToBeat: number;
+  /**
+   * The model's strike for distZ: the Binance-futures twap60 at the window start, as in training.
+   * Never the Chainlink price to beat, which is only displayed and used for settlement.
+   */
+  modelStrike: number;
   bars1s: Bar[];
   bars15s: Bar[];
   bars1m: Bar[];
   book: BookSnapshot | null;
   deriv: DerivSnapshot | null;
-  /**
-   * Reference last price for distZ. The model is trained on Binance-futures prices, so live passes
-   * the futures close here; absent → the last close of bars1s.
-   */
-  refClose?: number;
 }
 
+/**
+ * The feature context for one evaluation. Live and the backtest both call this, but some
+ * differences from training remain:
+ * - bars1m length: training sees 300 or 301 minutes (WARMUP_SEC of 1s bars, the last minute may be
+ *   partial); live sees up to ~310 (300 stored plus the live minutes, or more live minutes once the
+ *   1s buffer holds more than 5 h).
+ * - Volume and flow: backfilled minutes carry Binance-futures volume only (klines), live minutes
+ *   carry all-venue volume, and training bars are futures-plus-spot. Prices are futures in all three
+ *   while futures are fresh (live falls back to all-venue prices while they are stale).
+ * - Missing minutes: stored history may have holes (pass it through modelHistory1m first, which
+ *   keeps the newest contiguous futures run of ≥ 60 minutes or nothing), and the engine does not store
+ *   minutes it saw only part of, so a 1m series can skip minutes where training never does.
+ */
 export function buildContext(args: {
   nowSec: number;
   window: MarketWindow;
-  priceToBeat: number;
+  modelStrike: number;
   bars1s: Bar[];
   book: BookSnapshot | null;
   deriv: DerivSnapshot | null;
-  refClose?: number;
   /**
-   * Stored closed 1m bars (bars_1m, backfilled from Binance futures klines) so the 1m indicators are
-   * not blind for hours after a restart. Minutes built from bars1s override them; see withHistory1m.
+   * Stored closed 1m bars (bars_1m: Binance-futures klines and the engine's own minutes, already
+   * filtered by modelHistory1m) so the 1m indicators are not blind for hours after a restart. Live
+   * minutes fully covered by bars1s override them; see withHistory1m.
    */
   bars1mHistory?: readonly Bar[];
 }): FeatureContext {
@@ -55,11 +67,10 @@ export function buildContext(args: {
   const n = args.bars1s.length;
   const bars1s = n && args.bars1s[n - 1]!.t >= args.nowSec ? args.bars1s.filter((b) => b.t < args.nowSec) : args.bars1s;
   const { bars1mHistory, ...rest } = args;
-  const live1m = resample(bars1s, 60);
   return {
     ...rest,
     bars1s,
     bars15s: resample(bars1s, 15),
-    bars1m: bars1mHistory?.length ? withHistory1m(bars1mHistory, live1m, bars1s[0]?.t ?? null, args.nowSec) : live1m,
+    bars1m: bars1mHistory?.length ? withHistory1m(bars1mHistory, bars1s, args.nowSec) : resample(bars1s, 60),
   };
 }

@@ -31,7 +31,7 @@ describe('scoreRow', () => {
     it(`matches core evaluate() from the stored feature row (seed ${seed})`, () => {
       const b = bars(18_200, seed, drift);
       const nowSec = b[b.length - 1]!.t + 1;
-      const ctx = buildContext({ nowSec, window: windowFor('5m', nowSec - 30), priceToBeat: b[b.length - 40]!.c, bars1s: b, book: null, deriv: null });
+      const ctx = buildContext({ nowSec, window: windowFor('5m', nowSec - 30), modelStrike: b[b.length - 40]!.c, bars1s: b, book: null, deriv: null });
       const x = Float64Array.from(buildFeatures(ctx, computeVotes(ctx)));
       for (const spec of specs) {
         const ev = evaluate(ctx, spec);

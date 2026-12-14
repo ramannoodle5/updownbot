@@ -19,10 +19,10 @@ describe('model', () => {
     }
   });
 
-  it('distZ positive above priceToBeat; timeLeftFrac 1 at open, 0 at end', () => {
+  it('distZ positive above modelStrike; timeLeftFrac 1 at open, 0 at end', () => {
     const bars = makeBars({ n: 3600, drift: 0, buyShare: 0.5, seed: 5 });
     const mk = (nowSec: number, ptb: number) =>
-      buildContext({ nowSec, window: windowFor('15m', nowSec - 1), priceToBeat: ptb, bars1s: bars.filter((b) => b.t < nowSec), book: null, deriv: null });
+      buildContext({ nowSec, window: windowFor('15m', nowSec - 1), modelStrike: ptb, bars1s: bars.filter((b) => b.t < nowSec), book: null, deriv: null });
     const iz = FEATURE_NAMES.indexOf('distZ');
     const it_ = FEATURE_NAMES.indexOf('timeLeftFrac');
     const last = bars[bars.length - 1]!;
@@ -37,9 +37,9 @@ describe('model', () => {
 
   it('V0 uptrend above price-to-beat > 0.6; downtrend below < 0.4', () => {
     const up = scenario(1, 21);
-    const upCtx = { ...up, priceToBeat: up.bars1s[up.bars1s.length - 1]!.c - 40 };
+    const upCtx = { ...up, modelStrike: up.bars1s[up.bars1s.length - 1]!.c - 40 };
     const dn = scenario(-1, 22);
-    const dnCtx = { ...dn, priceToBeat: dn.bars1s[dn.bars1s.length - 1]!.c + 40 };
+    const dnCtx = { ...dn, modelStrike: dn.bars1s[dn.bars1s.length - 1]!.c + 40 };
     const m = V0_MODEL('15m');
     expect(predictUp(m, feats(upCtx))).toBeGreaterThan(0.6);
     expect(predictUp(m, feats(dnCtx))).toBeLessThan(0.4);
@@ -88,16 +88,16 @@ describe('model', () => {
 
   it('distZ clamps to +-6', () => {
     const ctx = ramp(3600, 0.1);
-    expect(F('distZ', featsOf({ ...ctx, priceToBeat: ctx.priceToBeat - 1e6 }))).toBe(6);
-    expect(F('distZ', featsOf({ ...ctx, priceToBeat: ctx.priceToBeat + 1e6 }))).toBe(-6);
+    expect(F('distZ', featsOf({ ...ctx, modelStrike: ctx.modelStrike - 1e6 }))).toBe(6);
+    expect(F('distZ', featsOf({ ...ctx, modelStrike: ctx.modelStrike + 1e6 }))).toBe(-6);
   });
 
   it('distZ is 0 when atr1m is 0 or NaN', () => {
     const flat = contextFor(makeBars({ n: 3600, drift: 0, sigma: 0, buyShare: 0.5, seed: 1 }), null);
-    expect(F('distZ', featsOf({ ...flat, priceToBeat: flat.priceToBeat - 50 }))).toBe(0);
+    expect(F('distZ', featsOf({ ...flat, modelStrike: flat.modelStrike - 50 }))).toBe(0);
     expect(F('ao', featsOf(flat))).toBe(0);
     const short = ramp(600, 0.1); // 10 1m bars -> atr14 NaN
-    const f = featsOf({ ...short, priceToBeat: short.priceToBeat - 50 });
+    const f = featsOf({ ...short, modelStrike: short.modelStrike - 50 });
     expect(F('distZ', f)).toBe(0);
     expect(F('ao', f)).toBe(0);
     expect(f.every(Number.isFinite)).toBe(true);
@@ -190,18 +190,18 @@ describe('model', () => {
     });
   });
 
-  describe('refClose (live futures reference price)', () => {
-    it('distZ uses refClose instead of the mixed-series last close when given', () => {
+  describe('modelStrike (the futures twap60 at the window start; never the displayed price to beat)', () => {
+    it('distZ = (last bar close − modelStrike) scaled; the context has no other strike', () => {
       const ctx = scenario(1, 31);
       const iz = FEATURE_NAMES.indexOf('distZ');
       const last = ctx.bars1s[ctx.bars1s.length - 1]!.c;
-      const atPtb = { ...ctx, priceToBeat: last };
-      expect(feats(atPtb)[iz]).toBe(0);
-      expect(feats({ ...atPtb, refClose: last + 30 })[iz]).toBeGreaterThan(0);
-      expect(feats({ ...atPtb, refClose: last - 30 })[iz]).toBeLessThan(0);
-      const viaBuild = buildContext({ nowSec: ctx.nowSec, window: ctx.window, priceToBeat: last, bars1s: ctx.bars1s, book: null, deriv: null, refClose: last + 30 });
-      expect(viaBuild.refClose).toBe(last + 30);
-      expect(feats(viaBuild)[iz]).toBe(feats({ ...atPtb, book: null, refClose: last + 30 })[iz]);
+      expect(feats({ ...ctx, modelStrike: last })[iz]).toBe(0);
+      expect(feats({ ...ctx, modelStrike: last - 30 })[iz]).toBeGreaterThan(0);
+      expect(feats({ ...ctx, modelStrike: last + 30 })[iz]).toBeLessThan(0);
+      const built = buildContext({ nowSec: ctx.nowSec, window: ctx.window, modelStrike: last - 30, bars1s: ctx.bars1s, book: null, deriv: null });
+      expect(built.modelStrike).toBe(last - 30);
+      expect('priceToBeat' in built).toBe(false);
+      expect('refClose' in built).toBe(false);
     });
   });
 });

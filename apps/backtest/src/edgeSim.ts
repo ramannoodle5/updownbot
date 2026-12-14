@@ -42,7 +42,7 @@ export interface SimCall {
 export interface EdgeSimResult {
   kind: MarketKind;
   windows: number;
-  /** Distinct UTC dates of the windows. */
+  /** Distinct UTC dates of the simulated windows (skipped ones excluded). */
   days: string[];
   simulated: number;
   skippedNoMarket: number;
@@ -85,7 +85,7 @@ export async function edgeSim(
   const r: EdgeSimResult = {
     kind,
     windows: rowsBySlug.size,
-    days: [...new Set([...rowsBySlug.values()].map((rows) => dateOf(windowFor(kind, ds.meta[rows[0]!]!.tSec).start)))].sort(),
+    days: [],
     simulated: 0,
     skippedNoMarket: 0,
     skippedNoHistory: 0,
@@ -149,16 +149,20 @@ export async function edgeSim(
     return 'noCall' as const;
   });
 
-  for (const x of results) {
+  const entries = [...rowsBySlug.values()];
+  const days = new Set<string>();
+  for (const [i, x] of results.entries()) {
     if (x === 'noMarket') r.skippedNoMarket++;
     else if (x === 'noHistory') r.skippedNoHistory++;
     else {
       r.simulated++;
+      days.add(dateOf(windowFor(kind, ds.meta[entries[i]![0]!]!.tSec).start));
       if (x === 'noCall') r.noCall++;
       else if (x === 'noEntry') r.noEntry++;
       else r.calls.push(x);
     }
   }
+  r.days = [...days].sort();
   return r;
 }
 
@@ -221,6 +225,8 @@ export function labelInSample(md: string): string {
     .map((l) => {
       if (!l.trim() || /^\|[-| ]+\|$/.test(l)) return l;
       if (l.startsWith('|')) return l.replace(/^\| /, '| IN-SAMPLE ');
+      // Inside the blockquote marker, so the caveat stays a blockquote.
+      if (l.startsWith('>')) return l.replace(/^>\s?/, '> IN-SAMPLE: ');
       return `IN-SAMPLE: ${l}`;
     })
     .join('\n');
@@ -234,7 +240,7 @@ export function formatEdgeSim(r: EdgeSimResult, o: { inSample?: boolean } = {}):
   const lines = [
     `> ${CAVEAT}`,
     '',
-    `${r.windows} windows over ${nDays} ${nDays === 1 ? 'day' : 'days'}: simulated ${r.simulated} (${r.noCall} without an A+/A/B call, ${r.noEntry} calls without a fresh entry price). Skipped: ${r.skippedNoMarket} not listed or unresolved, ${r.skippedNoHistory} without price history.`,
+    `${r.windows} windows: simulated ${r.simulated} over ${nDays} ${nDays === 1 ? 'day' : 'days'} (${r.noCall} without an A+/A/B call, ${r.noEntry} calls without a fresh entry price). Skipped: ${r.skippedNoMarket} not listed or unresolved, ${r.skippedNoHistory} without price history.`,
     '',
     'Asks are the one-minute price + 0.01; a price more than 60 s past its bucket close counts as missing. Entry 10 s after publish: **ROI optimistic** uses the last closed bucket, **ROI pessimistic** the bucket containing that moment. Win rate: Wilson 95% interval (voids excluded). ROI: mean profit per $1 per call with a window-level bootstrap 90% interval (1000 resamples).',
     '',
