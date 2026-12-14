@@ -110,6 +110,16 @@ Remove-Item Env:DATABASE_URL   # so later commands don't hit production by accid
 You should see `[migrate] applied 4 migration(s)`. Running it again prints `database is up to date`.
 It is safe to run any time. The engine container also runs it every time it starts.
 
+Then, once, in the Supabase SQL editor (as the role the engine and the site connect with):
+
+```sql
+ALTER ROLE <app role> SET statement_timeout = '5s';
+```
+
+The code can't send `statement_timeout` when it connects (Supabase's transaction pooler and PgBouncer
+reject that startup parameter), so this role setting is what makes the server cancel a stuck query;
+the engine and the site only keep their own client-side timeouts.
+
 ### 1.4 Stripe (payments)
 
 Start in **test mode** (the toggle in the Stripe dashboard) and switch to live keys only at launch.
@@ -486,5 +496,7 @@ Don't turn on live Stripe keys until every box is ticked.
       `SUPABASE_JWT_SECRET` and `SUPABASE_URL` (section 1.2), and backups are on.
 - [ ] **A restore has been tested once** (section 6, "Test a restore once"): a real dump restored into
       a throwaway database, with the callout count checked against `/results`.
+- [ ] **Statement timeout set**: `ALTER ROLE <app role> SET statement_timeout = '5s';` was run once in
+      the Supabase SQL editor (section 1.3). Without it a hung query is never cancelled by the server.
 - [ ] The uptime monitor on `/healthz` alerts you, and you've tried the kill switch once.
 - [ ] Hashes are appearing daily in the GitHub repo, and the token's expiry is in your calendar.

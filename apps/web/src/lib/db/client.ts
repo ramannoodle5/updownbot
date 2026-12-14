@@ -4,7 +4,7 @@ import postgres from 'postgres';
 import { PG_OPTIONS } from '../../../../engine/src/db/client.ts';
 import * as schema from './schema';
 
-/** The engine's bounds (connect 10 s, idle 30 s, statement_timeout 5 s); no prepared statements (pooler-safe). */
+/** The engine's bounds (connect 10 s, idle 30 s; statement_timeout is a role setting, not a startup parameter); no prepared statements (pooler-safe). */
 export const WEB_PG_OPTIONS = { ...PG_OPTIONS, prepare: false } as const;
 
 export type WebDb = ReturnType<typeof drizzle<typeof schema>>;

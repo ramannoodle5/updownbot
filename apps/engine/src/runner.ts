@@ -7,6 +7,7 @@ import {
   type WarmupStatus,
 } from '@dexup/core';
 import { loadModel } from '@dexup/core/node';
+import { DB_STATEMENT_TIMEOUT_MS } from './db/client.ts';
 import type { BarRow, CalloutRow, EngineHeartbeat, insertHidden } from './db/repo.ts';
 import type { ActiveCall, Bus, LiveMessage, SentEvent, WindowInfo } from './bus.ts';
 import type { Health } from './feeds/health.ts';
@@ -22,10 +23,16 @@ export const KILL_SWITCH_EVERY_SEC = 5;
 /** Feed health and the heartbeat are written to engine_state this often. */
 export const STATE_EVERY_SEC = 5;
 /**
- * A database read the tick awaits (kill switch, resume at rollover, insertCallout) gives up after
- * this long, so a hung database can't freeze the loop (the server also cancels statements at 5 s).
+ * A database read the tick awaits (kill switch, resume at rollover) gives up after this long, so a
+ * hung database can't freeze the loop.
  */
 export const DB_TIMEOUT_MS = 3000;
+/**
+ * insertCallout waits longer: at least the server's statement timeout plus a margin. A shorter
+ * client timeout could give up on an insert that then commits, leaving a saved call that was never
+ * shown. With the server cancelling at 5 s, an insert has settled one way or the other by 7 s.
+ */
+export const INSERT_TIMEOUT_MS = DB_STATEMENT_TIMEOUT_MS + 2000;
 const KINDS: readonly MarketKind[] = ['5m', '15m'];
 
 export type HiddenRow = Parameters<typeof insertHidden>[1];
@@ -104,6 +111,8 @@ export interface RunnerDeps {
   hooks?: RunnerHooks;
   /** Default DB_TIMEOUT_MS. */
   dbTimeoutMs?: number;
+  /** Default INSERT_TIMEOUT_MS. */
+  insertTimeoutMs?: number;
 }
 
 /** Late trades are measured over this many ticks (seconds). */
@@ -205,6 +214,7 @@ export class Runner {
   private readonly log: (msg: string) => void;
   private readonly hooks: RunnerHooks;
   private readonly dbTimeoutMs: number;
+  private readonly insertTimeoutMs: number;
   /** Local epoch ms at which the last tick finished (null before the first). /healthz reads it. */
   private lastTickDoneMs: number | null = null;
 
@@ -261,6 +271,7 @@ export class Runner {
     this.log = deps.log ?? ((m) => console.log(`[runner] ${m}`));
     this.hooks = deps.hooks ?? {};
     this.dbTimeoutMs = deps.dbTimeoutMs ?? DB_TIMEOUT_MS;
+    this.insertTimeoutMs = deps.insertTimeoutMs ?? INSERT_TIMEOUT_MS;
     deps.hub.on('trade', this.onTrade);
     deps.hub.on('book', this.onBook);
     deps.hub.on('deriv', this.onDeriv);
@@ -353,8 +364,8 @@ export class Runner {
   }
 
   /** A repo read or write the tick awaits, bounded by dbTimeoutMs. */
-  private db<T>(fn: () => Promise<T>): Promise<T> {
-    return withTimeout(fn(), this.dbTimeoutMs);
+  private db<T>(fn: () => Promise<T>, timeoutMs = this.dbTimeoutMs): Promise<T> {
+    return withTimeout(fn(), timeoutMs);
   }
 
   /**
@@ -700,12 +711,13 @@ export class Runner {
   }
 
   /**
-   * Persist first: a call that is not on record is never shown. A timed-out insert counts as failed
-   * (it may still land later: then the row is on record but was never shown, which is the safe side).
+   * Persist first: a call that is not on record is never shown. A timed-out insert counts as failed;
+   * the timeout outlasts the server's statement timeout, so the insert cannot commit after we give up
+   * (a hung connection could still, in which case the call is on record but never shown: the safe side).
    */
   private async publishCallout(call: PublishedCall, slot: Slot): Promise<void> {
     try {
-      await this.db(() => this.deps.repo.insertCallout(call, this.publicMode));
+      await this.db(() => this.deps.repo.insertCallout(call, this.publicMode), this.insertTimeoutMs);
     } catch (err) {
       this.log(`callout ${call.id} NOT published, db insertCallout failed: ${errMsg(err)}`);
       return;

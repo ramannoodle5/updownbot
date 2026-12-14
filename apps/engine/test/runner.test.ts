@@ -8,7 +8,8 @@ import { Bus, type LiveMessage } from '../src/bus.ts';
 import type { FeedHubEvents } from '../src/feeds/hub.ts';
 import type { MarketTokens } from '../src/polymarket/gamma.ts';
 import type { CalloutRow } from '../src/db/repo.ts';
-import { BAR_GRACE_MS, Runner, msToNextBarSecond, type RunnerRepo } from '../src/runner.ts';
+import { DB_STATEMENT_TIMEOUT_MS } from '../src/db/client.ts';
+import { BAR_GRACE_MS, DB_TIMEOUT_MS, INSERT_TIMEOUT_MS, Runner, msToNextBarSecond, type RunnerRepo } from '../src/runner.ts';
 import { calloutRow } from './fixtures/calloutRow.ts';
 
 const T0 = 1_765_584_000; // multiple of 900: both 5m and 15m windows open at T0 + 3600
@@ -66,6 +67,8 @@ interface RepoOpts {
   fail?: string[];
   /** These functions never settle (a hung database). */
   hang?: string[];
+  /** These functions settle after this many ms (a slow but live database). */
+  slowMs?: Record<string, number>;
   /** Row returned by calloutById (a call already on record for that slug). */
   existing?: CalloutRow | null;
   existingEvents?: { type: 'WARNING' | 'LOCK_IN'; value: number; at: Date }[];
@@ -77,6 +80,8 @@ function fakeRepo(opts: RepoOpts = {}) {
     calls.push({ fn, args });
     if (opts.failAll || opts.fail?.includes(fn)) throw new Error('db down');
     if (opts.hang?.includes(fn)) return new Promise<T>(() => {});
+    const slow = opts.slowMs?.[fn];
+    if (slow) await new Promise((r) => setTimeout(r, slow));
     return typeof ret === 'function' ? (ret as (...a: unknown[]) => T)(...args) : ret;
   };
   const repo: RunnerRepo = {
@@ -124,6 +129,7 @@ function setup(opts: {
   clock?: ExchangeClock;
   nowMs?: () => number;
   dbTimeoutMs?: number;
+  insertTimeoutMs?: number;
 } = {}) {
   const hub = new EventEmitter<FeedHubEvents>();
   const bus = new Bus();
@@ -158,6 +164,7 @@ function setup(opts: {
     clock: opts.clock ?? new ExchangeClock({ graceMs: 0 }),
     log: (m) => void logs.push(m),
     dbTimeoutMs: opts.dbTimeoutMs,
+    insertTimeoutMs: opts.insertTimeoutMs,
     hooks: {
       onCallout: (call, ctx) => void onCallout.push([call, ctx.tokenId]),
       onEntryFill: (id, price) => void entryFills.push([id, price]),
@@ -481,7 +488,7 @@ describe('Runner', () => {
     });
 
     it('insertCallout: a call that timed out is never shown (saved before shown)', async () => {
-      const r = setup({ dbTimeoutMs: 20, bid: 0.95, repo: { hang: ['insertCallout'] } });
+      const r = setup({ dbTimeoutMs: 20, insertTimeoutMs: 20, bid: 0.95, repo: { hang: ['insertCallout'] } });
       await r.play(strongUptrend(), OPEN, OPEN + 240);
       expect(r.db.of('insertCallout').length).toBeGreaterThan(0);
       expect(r.callouts()).toEqual([]);
@@ -490,6 +497,19 @@ describe('Runner', () => {
       expect(r.logs.some((l) => /NOT published, db insertCallout failed: timed out after 20 ms/.test(l))).toBe(true);
       r.runner.stop();
     });
+  });
+
+  it('insertCallout waits longer than the other reads: a slow insert that commits is still shown', async () => {
+    const r = setup({ dbTimeoutMs: 20, insertTimeoutMs: 500, bid: 0.95, repo: { slowMs: { insertCallout: 60 } } });
+    await r.play(strongUptrend(), OPEN, OPEN + 240, () => r.callouts().length > 0);
+    expect(r.callouts().length).toBeGreaterThan(0);
+    expect(r.logs.some((l) => /NOT published/.test(l))).toBe(false);
+    r.runner.stop();
+  });
+
+  it('the insertCallout timeout outlasts the server statement timeout (no saved-but-unseen call)', () => {
+    expect(DB_TIMEOUT_MS).toBe(3000);
+    expect(INSERT_TIMEOUT_MS).toBeGreaterThanOrEqual(DB_STATEMENT_TIMEOUT_MS + 1000);
   });
 
   it('a call that failed to persist never emits WARNING/LOCK_IN', async () => {
