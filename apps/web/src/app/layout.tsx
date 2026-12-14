@@ -3,7 +3,8 @@ import type { ReactNode } from 'react';
 import { Inter } from 'next/font/google';
 import { SiteFooter } from '../components/SiteFooter';
 import { SiteHeader } from '../components/SiteHeader';
-import { Button } from '../components/ui/Button';
+import { Suspense } from 'react';
+import { LoginButton, NavAuth } from '../components/NavAuth';
 import './globals.css';
 
 const inter = Inter({ variable: '--font-inter', subsets: ['latin'], display: 'swap' });
@@ -21,7 +22,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en" className={`${inter.variable} h-full antialiased`}>
       <body className="flex min-h-full flex-col">
-        <SiteHeader auth={<Button href="/login" size="sm" variant="secondary">Log in</Button>} />
+        <SiteHeader auth={<Suspense fallback={<LoginButton />}><NavAuth /></Suspense>} />
         <main className="flex-1">{children}</main>
         <SiteFooter />
       </body>

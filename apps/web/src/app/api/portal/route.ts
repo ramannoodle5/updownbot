@@ -1,0 +1,20 @@
+import { getSessionPlan } from '../../../lib/auth';
+import { getPaymentProvider, NoBillingAccountError, PaymentsNotConfiguredError } from '../../../lib/payments';
+
+function redirect(to: string | URL): Response {
+  return new Response(null, { status: 303, headers: { location: String(to) } });
+}
+
+/** Form POST from /account → Stripe customer portal. Requires login. */
+export async function POST(request: Request): Promise<Response> {
+  const { userId } = await getSessionPlan();
+  if (!userId) return redirect(new URL('/login?next=/account', request.url));
+  try {
+    return redirect(await getPaymentProvider().portalUrl(userId));
+  } catch (e) {
+    if (e instanceof NoBillingAccountError) return redirect(new URL('/pricing', request.url));
+    if (e instanceof PaymentsNotConfiguredError) return redirect(new URL('/account?error=payments', request.url));
+    console.error('portal failed', e);
+    return redirect(new URL('/account?error=portal', request.url));
+  }
+}
