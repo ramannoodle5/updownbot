@@ -53,6 +53,7 @@ async function AppGate({ searchParams }: { searchParams: SP }) {
       isAdmin={viewer.isAdmin}
       paper={!publicMode()}
       guest={!viewer.configured}
+      local={!!viewer.local}
       today={await today()}
     />
   );

@@ -1,4 +1,5 @@
 import { getDb } from '../../../../lib/db/client';
+import { LOCAL_USER_ID } from '../../../../lib/env';
 import { getPaymentProvider, InvalidSignatureError, PaymentsNotConfiguredError } from '../../../../lib/payments';
 import { savePlan } from '../../../../lib/profiles';
 
@@ -15,6 +16,7 @@ export async function POST(request: Request): Promise<Response> {
     console.error('stripe webhook failed', e);
     return Response.json({ error: 'webhook processing failed' }, { status: 500 });
   }
+  if (change?.userId === LOCAL_USER_ID) return Response.json({ error: 'local dev account' }, { status: 400 });
   if (change) {
     const db = getDb();
     // 503 makes Stripe retry later instead of dropping the change.

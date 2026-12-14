@@ -26,6 +26,8 @@ export interface DashboardProps {
   paper: boolean;
   /** Sign-in is not configured on this server: the tab connects anonymously. */
   guest: boolean;
+  /** Dev-only local Pro session (LOCAL_USER=pro): shows a small badge, no sign-in notice. */
+  local?: boolean;
   /** Today's settled public calls from the database (live results are merged in). */
   today: TodayRow[];
 }
@@ -96,7 +98,7 @@ function useCalloutSound(live: LiveHook, prefs: AlertPrefs): void {
 }
 
 /** The /app dashboard (spec §6.1): tabs, countdown and live state, the chart, and the callout panel. */
-export function Dashboard({ initialKind, liveUrl, isAdmin, paper, guest, today }: DashboardProps) {
+export function Dashboard({ initialKind, liveUrl, isAdmin, paper, guest, local, today }: DashboardProps) {
   const [kind, setKind] = useState<MarketKind>(initialKind);
   const [interval, setInterval_] = useState<ChartInterval>('1m');
   const live = useLive(kind, liveUrl);
@@ -129,7 +131,9 @@ export function Dashboard({ initialKind, liveUrl, isAdmin, paper, guest, today }
         </div>
       </div>
 
-      {guest ? (
+      {local ? (
+        <p className="mt-3"><span className="rounded-full border border-border px-2 py-0.5 text-xs text-muted">Local dev session</span></p>
+      ) : guest ? (
         <p className="mt-3 text-xs text-muted">Sign-in is not set up on this server, so this is the guest view of the live feed.</p>
       ) : null}
       {live.authFailed ? (

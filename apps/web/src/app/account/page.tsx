@@ -28,6 +28,7 @@ export default function AccountPage() {
 
 async function AccountPanel() {
   const viewer = await getViewer();
+  if (viewer.local) return <LocalAccount email={viewer.email} />;
   if (!viewer.configured) return <SetupNotice />;
   if (!viewer.userId) redirect('/login?next=/account');
 
@@ -70,5 +71,25 @@ async function AccountPanel() {
         <button type="submit" className={buttonClass('ghost', 'sm')}>Sign out</button>
       </form>
     </div>
+  );
+}
+
+function LocalAccount({ email }: { email: string | null }) {
+  return (
+    <Card className="p-6 sm:p-8">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <p className="text-sm text-muted">Signed in as</p>
+          <p className="mt-1 text-lg font-semibold text-text">{email}</p>
+        </div>
+        <Badge tone="accent" className="px-3 py-1 text-sm">Pro (local dev)</Badge>
+      </div>
+      <p className="mt-6 border-t border-border pt-6 text-sm leading-relaxed text-muted">
+        Local dev account, not a real subscription. It exists only while LOCAL_USER=pro is set and Supabase is not configured.
+      </p>
+      <div className="mt-6">
+        <Button href="/app">Open the app</Button>
+      </div>
+    </Card>
   );
 }

@@ -1,4 +1,5 @@
 import { getSessionPlan } from '../../../lib/auth';
+import { LOCAL_USER_ID } from '../../../lib/env';
 import { forbiddenOrigin, sameOrigin } from '../../../lib/origin';
 import { getPaymentProvider, isPriceKey, PaymentsNotConfiguredError } from '../../../lib/payments';
 
@@ -19,6 +20,7 @@ export async function POST(request: Request): Promise<Response> {
     login.searchParams.set('next', '/pricing');
     return redirect(login);
   }
+  if (userId === LOCAL_USER_ID) return Response.json({ error: 'local dev account' }, { status: 400 });
   if (plan === 'pro') return Response.json({ error: 'already on Pro; manage it from your account' }, { status: 409 });
   try {
     return redirect(await getPaymentProvider().checkoutUrl(userId, priceKey));

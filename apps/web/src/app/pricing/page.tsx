@@ -47,6 +47,6 @@ export default async function PricingPage() {
 
 /** Same cards, with the visitor's plan (Pro users see "Manage subscription"). */
 async function ViewerPlanCards({ prices }: { prices: PlanPrices }) {
-  const { plan } = await getViewer();
-  return <PlanCards prices={prices} plan={plan} />;
+  const { plan, local } = await getViewer();
+  return <PlanCards prices={prices} plan={plan} local={local} />;
 }

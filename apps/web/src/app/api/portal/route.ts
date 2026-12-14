@@ -1,4 +1,5 @@
 import { getSessionPlan } from '../../../lib/auth';
+import { LOCAL_USER_ID } from '../../../lib/env';
 import { forbiddenOrigin, sameOrigin } from '../../../lib/origin';
 import { getPaymentProvider, NoBillingAccountError, PaymentsNotConfiguredError } from '../../../lib/payments';
 
@@ -11,6 +12,7 @@ export async function POST(request: Request): Promise<Response> {
   if (!sameOrigin(request)) return forbiddenOrigin();
   const { userId } = await getSessionPlan();
   if (!userId) return redirect(new URL('/login?next=/account', request.url));
+  if (userId === LOCAL_USER_ID) return Response.json({ error: 'local dev account' }, { status: 400 });
   try {
     return redirect(await getPaymentProvider().portalUrl(userId));
   } catch (e) {

@@ -26,3 +26,20 @@ export function publicMode(): boolean {
 export function safeNext(next: string | null | undefined, fallback = '/app'): string {
   return next && next.startsWith('/') && !next.startsWith('//') && !next.startsWith('/\\') ? next : fallback;
 }
+
+/** Fixed identity of the dev-only local session (LOCAL_USER=pro). Never a real Supabase user. */
+export const LOCAL_USER_ID = '00000000-0000-0000-0000-000000000001';
+export const LOCAL_USER_EMAIL = 'owner@localhost';
+
+/**
+ * True when the dev-only local Pro session is active: LOCAL_USER=pro, not production, and Supabase not
+ * configured. In production LOCAL_USER is ignored with a loud warning.
+ */
+export function localUserEnabled(): boolean {
+  if (process.env.LOCAL_USER !== 'pro') return false;
+  if (process.env.NODE_ENV === 'production') {
+    console.warn('[SECURITY] LOCAL_USER is set in production and is being IGNORED. Remove it from this environment.');
+    return false;
+  }
+  return !supabaseEnv();
+}
