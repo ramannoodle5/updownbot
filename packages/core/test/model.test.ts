@@ -56,10 +56,15 @@ describe('model', () => {
     expect(() => predictUp(spec, feats())).toThrow();
   });
 
-  it('loadModel falls back to V0 when no file exists', () => {
-    const m = loadModel('5m');
-    expect(m.version).toBe('v0-5m');
-    expect(m.weights).toHaveLength(FEATURE_NAMES.length);
+  it('loadModel reads the committed trained model for each kind', () => {
+    // The V0 fallback (no file) is covered in loadModel.test.ts.
+    for (const kind of ['5m', '15m'] as const) {
+      const m = loadModel(kind);
+      expect(m.kind).toBe(kind);
+      expect(m.version).toMatch(new RegExp(`^${kind}-\\d{8}$`));
+      expect(m.weights).toHaveLength(FEATURE_NAMES.length);
+      expect(() => parseModelSpec(m)).not.toThrow();
+    }
   });
 
   it('extras are 0 without deriv data', () => {
