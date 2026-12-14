@@ -21,6 +21,12 @@ export type LiveMessage =
       p?: number; pUp?: number;
       /** The context is not yet like training (warm-up gate): no call can be published. */
       warming?: boolean;
+      /** Warm-up progress while `warming`: collected vs needed traded 1s bars and model 1m bars. */
+      warmup?: { bars1s: number; need1s: number; bars1m: number; need1m: number };
+      /**
+       * Admin sockets only: the gateway strips `p`, `pUp` and a C/D `grade` (sent as 'C') for Pro.
+       * `grade` stays for Pro only when it is A+/A/B.
+       */
     }
   /** `public` is false in paper mode (PUBLIC_MODE != 'true'): admins only. */
   | { t: 'callout'; call: PublishedCall; public: boolean }
