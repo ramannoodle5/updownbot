@@ -41,6 +41,8 @@ export interface WindowState {
   lockedIn: boolean;
   lastHiddenSec: number | null;
   noCall: boolean;
+  /** First non-null price-to-beat seen; fixed once scanning starts. */
+  priceToBeat: number | null;
 }
 
 export type EngineEvent =
@@ -51,10 +53,8 @@ export type EngineEvent =
   | { type: 'NO_CALL'; window: MarketWindow }
   | { type: 'CLOSED'; window: MarketWindow };
 
-const HIDDEN_EVERY_SEC = 30;
-
 export function initWindow(window: MarketWindow): WindowState {
-  return { window, phase: 'WAITING', call: null, warned: false, lockedIn: false, lastHiddenSec: null, noCall: false };
+  return { window, phase: 'WAITING', call: null, warned: false, lockedIn: false, lastHiddenSec: null, noCall: false, priceToBeat: null };
 }
 
 export function stepWindow(
@@ -98,6 +98,7 @@ export function stepWindow(
 
   if (state.phase === 'WAITING' && now >= w.start + config.earliestSec && inp.priceToBeat !== null) {
     state.phase = 'SCANNING';
+    state.priceToBeat = inp.priceToBeat;
   }
 
   const lastCallableSec = w.end - config.cutoffSec[w.kind];
@@ -120,6 +121,9 @@ export function stepWindow(
   const ask = ev.direction === 'UP' ? inp.askUp : inp.askDown;
   if (ask === null) return { state, events };
 
+  const ptb = state.priceToBeat;
+  if (ptb === null) return { state, events };
+
   const wi = worthIt(ev.p, ask);
   if (!wi.pass) {
     emitHidden(state, events, ev, 'edge', now);
@@ -138,7 +142,7 @@ export function stepWindow(
     askAtPublish: ask,
     maxPrice: wi.maxPrice,
     edge: wi.edge,
-    priceToBeat: inp.priceToBeat!,
+    priceToBeat: ptb,
     modelVersion,
     votes: { ...ev.votes },
   };
@@ -155,7 +159,7 @@ function emitHidden(
   reason: 'grade' | 'edge',
   now: number,
 ): void {
-  if (state.lastHiddenSec !== null && now - state.lastHiddenSec < HIDDEN_EVERY_SEC) return;
+  if (state.lastHiddenSec !== null && now - state.lastHiddenSec < config.hiddenEverySec) return;
   state.lastHiddenSec = now;
   events.push({ type: 'HIDDEN', window: state.window, eval: ev, reason });
 }

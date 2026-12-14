@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Evaluation } from '../src/evaluate';
+import { worthIt } from '../src/market';
 import { initWindow, stepWindow } from '../src/state';
 import type { EngineEvent, TickInput, WindowState } from '../src/state';
 import { windowFor } from '../src/window';
@@ -82,21 +83,69 @@ describe('stepWindow', () => {
     expect(r.state.phase).toBe('SCANNING');
   });
 
-  it('respects cutoff and emits NO_CALL once', () => {
-    let r = run(initWindow(w5), tick(w5.start + 10, { eval: ev({ grade: 'C', p: 0.55 }) }));
-    r = run(r.state, tick(w5.end - 60)); // exactly at cutoff is still allowed
+  it('exactly at the cutoff is still callable', () => {
+    const r = run(initWindow(w5), tick(w5.end - 60));
     expect(types(r)).toEqual(['CALLOUT']);
-    let s = initWindow(w5);
-    s = run(s, tick(w5.start + 10, { askUp: null })).state;
+  });
+
+  it('respects cutoff: good eval and ask at end-59 gives no CALLOUT and no HIDDEN, NO_CALL once', () => {
+    const s = run(initWindow(w5), tick(w5.start + 10, { askUp: null })).state;
     const a = run(s, tick(w5.end - 59));
     expect(types(a)).toEqual(['NO_CALL']);
     const b = run(a.state, tick(w5.end - 58));
     expect(b.events).toEqual([]);
   });
 
-  it('15m cutoff is 180s', () => {
-    const s = run(initWindow(w15), tick(w15.start + 10, { askUp: null })).state;
-    expect(types(run(s, tick(w15.end - 179)))).toEqual(['NO_CALL']);
+  it('15m: end-180 is callable, end-179 is not', () => {
+    expect(types(run(initWindow(w15), tick(w15.end - 180)))).toEqual(['CALLOUT']);
+    const r = run(initWindow(w15), tick(w15.end - 179));
+    expect(types(r)).toEqual(['NO_CALL']);
+  });
+
+  it('HIDDEN is suppressed before start+5 and after the cutoff', () => {
+    const bad = { eval: ev({ grade: 'C', p: 0.55 }) };
+    expect(run(initWindow(w5), tick(w5.start + 4, bad)).events).toEqual([]);
+    expect(types(run(initWindow(w5), tick(w5.end - 59, bad)))).toEqual(['NO_CALL']);
+    const thin = { askUp: 0.7 };
+    expect(run(initWindow(w5), tick(w5.start + 4, thin)).events).toEqual([]);
+    expect(types(run(initWindow(w5), tick(w5.end - 59, thin)))).toEqual(['NO_CALL']);
+  });
+
+  it('start+5 is the earliest call', () => {
+    expect(types(run(initWindow(w5), tick(w5.start + 5)))).toEqual(['CALLOUT']);
+  });
+
+  it('uses the price-to-beat captured on entering SCANNING, even if later input is null', () => {
+    const a = run(initWindow(w5), tick(w5.start + 6, { askUp: null, priceToBeat: 100 }));
+    expect(a.state.phase).toBe('SCANNING');
+    const b = run(a.state, tick(w5.start + 7, { priceToBeat: null }));
+    expect(callOf(b).priceToBeat).toBe(100);
+  });
+
+  it('full PublishedCall is built from eval, worthIt and input', () => {
+    const e = ev({ reasons: ['a', 'b'], votes: { rsi: 1, macd: -1 }, agree: 0.81 });
+    const r = run(initWindow(w5), tick(w5.start + 8, { eval: e, askUp: 0.5, priceToBeat: 123.4 }));
+    const wi = worthIt(0.72, 0.5);
+    expect(callOf(r)).toEqual({
+      id: w5.slug, window: w5, publishedSec: w5.start + 8, direction: 'UP', grade: 'A',
+      p: 0.72, agree: 0.81, reasons: ['a', 'b'], askAtPublish: 0.5,
+      maxPrice: wi.maxPrice, edge: wi.edge, priceToBeat: 123.4, modelVersion: MV,
+      votes: { rsi: 1, macd: -1 },
+    });
+  });
+
+  it.each([
+    ['A+', 0.75],
+    ['A', 0.66],
+    ['B', 0.6],
+  ] as const)('publishes grade %s', (grade, p) => {
+    const r = run(initWindow(w5), tick(w5.start + 6, { eval: ev({ grade, p, pUp: p }) }));
+    expect(callOf(r).grade).toBe(grade);
+  });
+
+  it('grade B with a failing ask gives HIDDEN(edge)', () => {
+    const r = run(initWindow(w5), tick(w5.start + 6, { eval: ev({ grade: 'B', p: 0.6, pUp: 0.6 }), askUp: 0.58 }));
+    expect(r.events[0]).toMatchObject({ type: 'HIDDEN', reason: 'edge' });
   });
 
   it('thin edge gives HIDDEN(edge) rate-limited to one per 30s', () => {
@@ -125,7 +174,7 @@ describe('stepWindow', () => {
     expect(b.events).toEqual([]);
   });
 
-  it('warning once when p drops to 0.44 after the call, never on the publish tick', () => {
+  it('warning once when p drops to 0.44 after the call', () => {
     const r1 = run(initWindow(w5), tick(w5.start + 6));
     expect(types(r1)).toEqual(['CALLOUT']);
     const low = ev({ pUp: 0.44 });
@@ -159,6 +208,29 @@ describe('stepWindow', () => {
     expect(r3.events).toEqual([{ type: 'LOCK_IN', callId: w5.slug, bid: 0.91 }]);
     const r4 = run(r3.state, tick(w5.start + 9, { bidCalled: 0.95 }));
     expect(r4.events).toEqual([]);
+  });
+
+  it('warning boundary: pUp 0.45 no warning, 0.44 warns', () => {
+    const c = run(initWindow(w5), tick(w5.start + 6)).state;
+    expect(run(c, tick(w5.start + 7, { eval: ev({ pUp: 0.45 }) })).events).toEqual([]);
+    expect(types(run(c, tick(w5.start + 7, { eval: ev({ pUp: 0.44 }) })))).toEqual(['WARNING']);
+  });
+
+  it('lock-in boundary: bid exactly 0.90 fires', () => {
+    const c = run(initWindow(w5), tick(w5.start + 6)).state;
+    expect(types(run(c, tick(w5.start + 7, { bidCalled: 0.9 })))).toEqual(['LOCK_IN']);
+  });
+
+  it('warning and lock-in can fire on the same tick', () => {
+    const c = run(initWindow(w5), tick(w5.start + 6)).state;
+    const r = run(c, tick(w5.start + 7, { eval: ev({ pUp: 0.3 }), bidCalled: 0.95 }));
+    expect(types(r)).toEqual(['WARNING', 'LOCK_IN']);
+  });
+
+  it('tick at end after a call emits only CLOSED even with low p and high bid', () => {
+    const c = run(initWindow(w5), tick(w5.start + 6)).state;
+    const r = run(c, tick(w5.end, { eval: ev({ pUp: 0.3 }), bidCalled: 0.95 }));
+    expect(types(r)).toEqual(['CLOSED']);
   });
 
   it('never flips', () => {

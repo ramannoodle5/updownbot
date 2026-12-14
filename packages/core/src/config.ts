@@ -10,6 +10,8 @@ const config = {
   earliestSec: 5,
   cutoffSec: { '5m': 60, '15m': 180 } as const,
   warnBelowP: 0.45,
+  /** Minimum spacing between HIDDEN admin-log events per window. */
+  hiddenEverySec: 30,
   lockInBid: 0.9,
   entryDelaySec: 10,
   entryStakeUsd: 100,
