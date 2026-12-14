@@ -24,7 +24,7 @@ const config = {
   /** Only implemented venue; setting exists so Polymarket US can be added (§6.4). */
   venue: 'polymarket-intl' as 'polymarket-intl',
   scalpRules: [] as ScalpRule[], // Task 8
-  feeModel: {} as FeeModel, // Task 6
+  feeModel: { kind: 'polymarket-crypto', takerRate: 0.05 } as FeeModel,
 };
 
 export type Config = typeof config;

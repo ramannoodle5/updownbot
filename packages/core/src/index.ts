@@ -10,3 +10,7 @@ export { INDICATORS } from './indicators/registry';
 export type { Indicator } from './indicators/registry';
 export { FEATURE_NAMES, computeVotes, buildFeatures, V0_MODEL, predictUp, parseModelSpec } from './model';
 export type { ModelSpec } from './model';
+export { evaluate, gradeOf } from './evaluate';
+export type { Grade, Direction, Evaluation } from './evaluate';
+export { takerFee, worthIt, avgFill } from './market';
+export type { Level } from './market';

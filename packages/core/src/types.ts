@@ -44,7 +44,4 @@ export interface ScalpRule {
   [key: string]: unknown;
 }
 
-/** Placeholder; fleshed out in Task 6 (fee model). */
-export interface FeeModel {
-  [key: string]: unknown;
-}
+export type FeeModel = { kind: 'none' } | { kind: 'polymarket-crypto'; takerRate: number };
