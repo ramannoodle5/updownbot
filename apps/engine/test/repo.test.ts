@@ -4,7 +4,7 @@ import { sql } from 'drizzle-orm';
 import { createDb, type Db } from '../src/db/client.ts';
 import {
   calloutsForDay, getKillSwitch, insertCallout, insertDailyHash, lastDailyHash, pendingCallouts, planFor,
-  recentBars1s, resolveCallout, setEntryFill, upsertBars1s,
+  calloutById, recentBars1s, recentResults, resolveCallout, setEntryFill, upsertBars1s,
 } from '../src/db/repo.ts';
 import { engineState, profiles } from '../src/db/schema.ts';
 
@@ -131,6 +131,21 @@ describe.skipIf(!process.env.DATABASE_URL)('repo', () => {
     await insertDailyHash(db, { day: '2027-01-14', prevHash: 'g', hash: 'h1', count: 3 });
     await insertDailyHash(db, { day: '2027-01-15', prevHash: 'h1', hash: 'h2', count: 4 });
     expect((await lastDailyHash(db))?.hash).toBe('h2');
+  });
+
+  it('calloutById and recentResults (settled only, newest first, public/time filters)', async () => {
+    await insertCallout(db, call('r1', 1_800_000_000), true);
+    await insertCallout(db, call('r2', 1_800_000_100), false);
+    await insertCallout(db, call('r3', 1_800_000_200), true);
+    await insertCallout(db, call('open', 1_800_000_300), true);
+    for (const id of ['r1', 'r2', 'r3']) await resolveCallout(db, id, 'WIN', 10);
+    expect((await calloutById(db, 'r2'))?.public).toBe(false);
+    expect(await calloutById(db, 'nope')).toBeNull();
+    const ids = async (o: Parameters<typeof recentResults>[1]) => (await recentResults(db, o)).map((r) => r.id);
+    expect(await ids({ limit: 20, publicOnly: false })).toEqual(['r3', 'r2', 'r1']);
+    expect(await ids({ limit: 20, publicOnly: true })).toEqual(['r3', 'r1']);
+    expect(await ids({ limit: 1, publicOnly: true })).toEqual(['r3']);
+    expect(await ids({ limit: 20, publicOnly: true, publishedBeforeSec: 1_800_000_199 })).toEqual(['r1']);
   });
 
   it('recentBars1s returns bars since t, oldest first', async () => {

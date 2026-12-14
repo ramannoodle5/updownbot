@@ -9,10 +9,58 @@ export type LiveMessage =
   | { t: 'bar'; kind: '1s'; bar: Bar }
   | { t: 'window'; window: MarketWindow; priceToBeat: number | null; priceToBeatEst: boolean }
   | { t: 'scan'; kind: MarketKind; agree: number; total: number; direction: Direction; grade: Grade }
-  | { t: 'callout'; call: PublishedCall }
+  /** `public` is false in paper mode (PUBLIC_MODE != 'true'): admins only. */
+  | { t: 'callout'; call: PublishedCall; public: boolean }
   | { t: 'event'; callId: string; type: 'WARNING' | 'LOCK_IN'; value: number }
   | { t: 'result'; callId: string; outcome: 'WIN' | 'LOSS' | 'VOID' }
   | { t: 'health'; healthy: boolean };
+
+export interface WindowInfo {
+  window: MarketWindow;
+  priceToBeat: number | null;
+  priceToBeatEst: boolean;
+}
+
+export interface ActiveCall {
+  call: PublishedCall;
+  public: boolean;
+}
+
+/** A settled callout as shown in recent results. */
+export interface ResultSummary {
+  id: string;
+  kind: MarketKind;
+  slug: string;
+  windowStart: number;
+  windowEnd: number;
+  publishedSec: number;
+  direction: Direction;
+  grade: Grade;
+  p: number;
+  askAtPublish: number;
+  entryFill: number | null;
+  priceToBeat: number;
+  outcome: 'WIN' | 'LOSS' | 'VOID';
+  pnlUsd: number | null;
+  public: boolean;
+}
+
+export type Plan = 'free' | 'pro';
+
+/** Everything the gateway sends to a browser. */
+export type ServerMessage =
+  | LiveMessage
+  | {
+      t: 'snapshot';
+      windows: WindowInfo[];
+      calls: ActiveCall[];
+      /** Last 900 1s bars and last 300 1m bars, oldest first. */
+      bars1s: Bar[];
+      bars1m: Bar[];
+      /** Most recent first. */
+      results: ResultSummary[];
+    }
+  | { t: 'plan'; plan: Plan };
 
 export interface BusEvents {
   message: [LiveMessage];

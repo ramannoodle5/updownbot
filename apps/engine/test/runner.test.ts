@@ -159,6 +159,7 @@ describe('Runner', () => {
       expect(inserted.map(([c]) => (c as PublishedCall).id)).toEqual(r.callouts().map((c) => c.id));
       expect(new Set(inserted.map(([c]) => (c as PublishedCall).id)).size).toBe(inserted.length);
       for (const [, isPublic] of inserted) expect(isPublic).toBe(publicMode === 'true');
+      for (const m of r.msgs) if (m.t === 'callout') expect(m.public).toBe(publicMode === 'true');
 
       expect(r.onCallout.find(([c]) => c.id === call.id)?.[1]).toBe(`${call.window.slug}-up`);
       r.runner.stop();
@@ -290,12 +291,43 @@ describe('Runner', () => {
     expect(r.callouts()).toEqual([]);
     r.runner.stop();
   });
+  it('snapshotState: windows, the published call, last 900 1s and 300 1m bars; onTick after each tick', async () => {
+    const r = setup({ publicMode: 'true' });
+    const ticks: number[] = [];
+    (r.runner as unknown as { hooks: { onTick: (s: number) => void } }).hooks.onTick = (s) => void ticks.push(s);
+    await r.play(strongUptrend(), OPEN, OPEN + 240, r.fiveMinCalled);
+    const snap = r.runner.snapshotState();
+    expect(snap.windows.map((w) => w.window.kind)).toEqual(['5m', '15m']);
+    expect(snap.windows.every((w) => w.window.start === OPEN && w.priceToBeat !== null && w.priceToBeatEst)).toBe(true);
+    const call5 = r.callouts().find((c) => c.window.kind === '5m')!;
+    expect(snap.calls).toContainEqual({ call: call5, public: true });
+    expect(snap.bars1s).toHaveLength(900);
+    expect(snap.bars1s.at(-1)!.t).toBe(ticks.at(-1)! - 1);
+    const minutes = new Set(r.msgs.flatMap((m) => (m.t === 'bar' ? [Math.floor(m.bar.t / 60)] : [])));
+    expect(snap.bars1m).toHaveLength(minutes.size); // only ~61 min of history here
+    expect(snap.bars1m.every((b) => b.t % 60 === 0)).toBe(true);
+    expect(ticks[0]).toBe(OPEN);
+    r.runner.stop();
+  });
+
+
+  it('keeps at most 18000 1s bars; snapshot has the last 300 1m bars', async () => {
+    const r = setup();
+    const rows = flat(20_000, T0).map(({ t, o, h, l, c, buyVol, sellVol }) => ({ t, o, h, l, c, buyVol, sellVol }));
+    r.db.repo.recentBars1s = async () => rows;
+    expect(await r.runner.warmUp(T0 + 20_000)).toBe(18_000);
+    const snap = r.runner.snapshotState();
+    expect(snap.bars1m).toHaveLength(300);
+    expect(snap.bars1m.at(-1)!.t).toBe(Math.floor((T0 + 19_999) / 60) * 60);
+    r.runner.stop();
+  });
 
   it('warms the bar buffer from the database on start', async () => {
     const r = setup();
     const rows = flat(600, T0).map(({ t, o, h, l, c, buyVol, sellVol }) => ({ t, o, h, l, c, buyVol, sellVol }));
     r.db.repo.recentBars1s = async () => rows;
     expect(await r.runner.warmUp(T0 + 600)).toBe(600);
+    expect(r.runner.snapshotState().bars1s).toHaveLength(600);
     await r.runner.tick(T0 + 600);
     const w = r.msgs.find((m) => m.t === 'window');
     expect(w).toMatchObject({ priceToBeatEst: true });

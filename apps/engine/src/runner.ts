@@ -6,7 +6,7 @@ import {
 } from '@dexup/core';
 import { loadModel } from '@dexup/core/node';
 import type { BarRow, insertHidden } from './db/repo.ts';
-import type { Bus } from './bus.ts';
+import type { ActiveCall, Bus, WindowInfo } from './bus.ts';
 import type { FeedHubEvents } from './feeds/hub.ts';
 import type { ClobBooks } from './polymarket/clob.ts';
 import type { MarketTokens } from './polymarket/gamma.ts';
@@ -43,6 +43,8 @@ export interface RunnerHooks {
   onCallout?(call: PublishedCall, ctx: CalloutContext): void;
   onEntryFill?(callId: string, price: number): void;
   onEvent?(callId: string, type: 'WARNING' | 'LOCK_IN', value: number): void;
+  /** After every tick (shadow scalps step here). */
+  onTick?(nowSec: number): void;
 }
 
 export interface RunnerDeps {
@@ -71,6 +73,8 @@ interface Slot {
   /** Latest price-to-beat estimate while WAITING (the state machine fixes it when scanning starts). */
   ptb: number | null;
   ptbEst: boolean;
+  /** The window's call was persisted and shown. */
+  published: boolean;
 }
 
 const errMsg = (err: unknown): string => (err as Error)?.message ?? String(err);
@@ -154,9 +158,28 @@ export class Runner {
           this.log(`tick ${nowSec} ${kind}: ${errMsg(err)}`);
         }
       }
+      this.hook('onTick', () => this.hooks.onTick?.(nowSec));
     } catch (err) {
       this.log(`tick ${nowSec}: ${errMsg(err)}`);
     }
+  }
+
+  /**
+   * In-memory state for a gateway snapshot: current windows, active calls, the last 900 1s bars
+   * and the last 300 1m bars (the newest 1m bar may still be forming).
+   */
+  snapshotState(): { windows: WindowInfo[]; calls: ActiveCall[]; bars1s: Bar[]; bars1m: Bar[] } {
+    const windows: WindowInfo[] = [];
+    const calls: ActiveCall[] = [];
+    for (const kind of KINDS) {
+      const s = this.slots[kind];
+      if (!s) continue;
+      windows.push({ window: s.state.window, priceToBeat: s.state.priceToBeat ?? s.ptb, priceToBeatEst: s.ptbEst });
+      if (s.state.call && s.published) calls.push({ call: s.state.call, public: this.publicMode });
+    }
+    const last = this.bars.at(-1);
+    const bars1m = last ? resample(this.since(Math.floor(last.t / 60) * 60 - 299 * 60), 60).slice(-300) : [];
+    return { windows, calls, bars1s: this.bars.slice(-900), bars1m };
   }
 
   /** Resolves once every background write and market lookup started so far has settled. */
@@ -244,7 +267,7 @@ export class Runner {
 
   private rollover(kind: MarketKind, w: MarketWindow): Slot {
     this.slots[kind]?.abort.abort();
-    const slot: Slot = { state: initWindow(w), market: null, abort: new AbortController(), ptb: null, ptbEst: false };
+    const slot: Slot = { state: initWindow(w), market: null, abort: new AbortController(), ptb: null, ptbEst: false, published: false };
     this.slots[kind] = slot;
     const lookup = this.deps.waitForMarket(w, { signal: slot.abort.signal }).then(
       (market) => {
@@ -319,7 +342,8 @@ export class Runner {
       return;
     }
     this.log(`CALLOUT ${call.id} ${call.direction} ${call.grade} ask ${call.askAtPublish} public=${this.publicMode}`);
-    this.deps.bus.publish({ t: 'callout', call });
+    slot.published = true;
+    this.deps.bus.publish({ t: 'callout', call, public: this.publicMode });
     const market = slot.market;
     if (!market) return; // unreachable: a call needs an ask, which needs the market
     const tokenId = call.direction === 'UP' ? market.upTokenId : market.downTokenId;

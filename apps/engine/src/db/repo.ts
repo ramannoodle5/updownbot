@@ -1,5 +1,5 @@
 import type { PublishedCall } from '@dexup/core';
-import { and, asc, eq, gte, isNull, lt, lte, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, isNotNull, isNull, lt, lte, sql } from 'drizzle-orm';
 import type { Db } from './client.ts';
 import {
   bars1m, bars1s, calloutEvents, callouts, dailyHashes, engineState, hiddenSignals, profiles, scalpResults,
@@ -115,4 +115,20 @@ export async function planFor(db: Db, userId: string, now = new Date()): Promise
   if (!p || p.plan !== 'pro') return 'free';
   if (p.planUntil && p.planUntil <= now) return 'free';
   return 'pro';
+}
+
+export async function calloutById(db: Db, id: string): Promise<CalloutRow | null> {
+  const r = await db.select().from(callouts).where(eq(callouts.id, id)).limit(1);
+  return r[0] ?? null;
+}
+
+/** Settled callouts, newest first. `publishedBeforeSec` keeps only calls published at or before it. */
+export async function recentResults(
+  db: Db,
+  opts: { limit: number; publicOnly: boolean; publishedBeforeSec?: number },
+): Promise<CalloutRow[]> {
+  const conds = [isNotNull(callouts.outcome)];
+  if (opts.publicOnly) conds.push(eq(callouts.public, true));
+  if (opts.publishedBeforeSec !== undefined) conds.push(lte(callouts.publishedAt, new Date(opts.publishedBeforeSec * 1000)));
+  return db.select().from(callouts).where(and(...conds)).orderBy(desc(callouts.publishedAt)).limit(opts.limit);
 }

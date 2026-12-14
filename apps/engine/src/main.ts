@@ -5,6 +5,7 @@ import { createDb, type Db } from './db/client.ts';
 import * as repo from './db/repo.ts';
 import { Health, parsePrimaryVenues } from './feeds/health.ts';
 import { FeedHub } from './feeds/hub.ts';
+import { Gateway, toResultSummary } from './gateway.ts';
 import { ClobBooks } from './polymarket/clob.ts';
 import { waitForMarket } from './polymarket/gamma.ts';
 import { ChainlinkTwap } from './polymarket/rtds.ts';
@@ -29,6 +30,11 @@ function loadEnv(): void {
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') log(`.env not loaded: ${(err as Error).message}`);
   }
+}
+
+/** Comma-separated ids (ADMIN_USER_IDS). */
+function parseIdList(raw: string | undefined): Set<string> {
+  return new Set((raw ?? '').split(',').map((s) => s.trim()).filter(Boolean));
 }
 
 function bindRepo(db: Db): RunnerRepo {
@@ -73,7 +79,20 @@ async function main(): Promise<void> {
   hub.start();
   books.start();
   chainlink.start();
-  // TODO(Task 13): start the WebSocket gateway on `bus`.
+  const gateway = new Gateway({
+    bus,
+    port: Number(process.env.GATEWAY_PORT ?? 8080),
+    jwtSecret: process.env.SUPABASE_JWT_SECRET,
+    adminIds: parseIdList(process.env.ADMIN_USER_IDS),
+    planFor: (userId) => repo.planFor(db, userId),
+    snapshotState: () => runner.snapshotState(),
+    recentResults: async (opts) => (await repo.recentResults(db, opts)).map(toResultSummary),
+    callInfo: async (id) => {
+      const row = await repo.calloutById(db, id);
+      return row ? { publishedSec: Math.floor(row.publishedAt.getTime() / 1000), public: row.public } : null;
+    },
+  });
+  await gateway.start();
 
   const port = Number(process.env.HEALTH_PORT ?? 8081);
   const server = createServer((req, res) => {
@@ -118,6 +137,7 @@ async function main(): Promise<void> {
     }, SHUTDOWN_TIMEOUT_MS).unref();
     if (timer) clearTimeout(timer);
     server.close();
+    await gateway.close();
     hub.stop();
     books.stop();
     chainlink.stop();
