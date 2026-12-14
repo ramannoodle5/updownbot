@@ -62,7 +62,7 @@ afterEach(async () => {
   gw = null;
 });
 
-function setup(opts: { authTimeoutMs?: number; publicMode?: boolean; duringResults?: () => void } = {}) {
+function setup(opts: { authTimeoutMs?: number; publicMode?: boolean; localViewer?: 'admin' | null; duringResults?: () => void } = {}) {
   const bus = new Bus();
   const plans = new Map<string, Plan>([[PRO, 'pro'], [FREE, 'free'], [ADMIN, 'free']]);
   let now = NOW;
@@ -78,6 +78,7 @@ function setup(opts: { authTimeoutMs?: number; publicMode?: boolean; duringResul
     jwtSecret: SECRET,
     publicMode: opts.publicMode ?? true,
     adminIds: new Set([ADMIN]),
+    localViewer: opts.localViewer,
     planFor: async (id) => plans.get(id) ?? 'free',
     snapshotState: () => ({
       windows: [
@@ -316,6 +317,50 @@ describe('Gateway', () => {
     await s.settle(admin, pro);
     expect(admin.of('scan')).toHaveLength(1);
     expect(pro.of('scan')).toEqual([]);
+  });
+
+  describe('localViewer', () => {
+    const publishBoth = (s: ReturnType<typeof setup>) => {
+      s.bus.publish({ t: 'callout', call: call('paper-1', NOW), public: false });
+      s.bus.publish({ t: 'scan', kind: '5m', agree: 20, total: 31, direction: 'UP', grade: 'A', askUp: 0.55, askDown: 0.47 });
+    };
+
+    it('anonymous socket is treated as admin: paper callout and scan, plan pro', async () => {
+      const s = setup({ publicMode: false, localViewer: 'admin' });
+      const anon = await s.connect(null);
+      publishBoth(s);
+      await s.settle(anon);
+      expect(anon.of('plan')).toEqual([{ t: 'plan', plan: 'pro' }]);
+      expect(anon.of('callout')).toHaveLength(1);
+      expect(anon.of('scan')).toHaveLength(1);
+    });
+
+    it('without it an anonymous socket gets neither', async () => {
+      const s = setup({ publicMode: false });
+      const anon = await s.connect(null);
+      publishBoth(s);
+      await s.settle(anon);
+      expect(anon.of('plan')).toEqual([{ t: 'plan', plan: 'free' }]);
+      expect(anon.of('callout')).toEqual([]);
+      expect(anon.of('scan')).toEqual([]);
+    });
+
+    it('is ignored when NODE_ENV=production', async () => {
+      const prev = process.env.NODE_ENV;
+      process.env.NODE_ENV = 'production';
+      try {
+        const s = setup({ publicMode: false, localViewer: 'admin' });
+        const anon = await s.connect(null);
+        publishBoth(s);
+        await s.settle(anon);
+        expect(anon.of('plan')).toEqual([{ t: 'plan', plan: 'free' }]);
+        expect(anon.of('callout')).toEqual([]);
+        expect(anon.of('scan')).toEqual([]);
+      } finally {
+        if (prev === undefined) delete process.env.NODE_ENV;
+        else process.env.NODE_ENV = prev;
+      }
+    });
   });
 
   it('a callout published while the snapshot is being built is not lost', async () => {

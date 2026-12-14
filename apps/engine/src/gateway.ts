@@ -34,6 +34,8 @@ export interface GatewayDeps {
   /** PUBLIC_MODE: false (paper mode) keeps scans and callouts admin-only. */
   publicMode: boolean;
   adminIds: ReadonlySet<string>;
+  /** Dev only: treat anonymous sockets as admins (LOCAL_VIEWER=admin). Ignored when NODE_ENV=production. */
+  localViewer?: 'admin' | null;
   planFor(userId: string): Promise<Plan>;
   snapshotState(): { windows: WindowInfo[]; calls: ActiveCall[]; bars1s: SnapshotBars; bars1m: SnapshotBars; healthy: boolean };
   recentResults(opts: { limit: number; publicOnly: boolean; publishedBeforeSec?: number }): Promise<ResultSummary[]>;
@@ -82,10 +84,16 @@ export class Gateway {
   private readonly nowSec: () => number;
   private readonly log: (msg: string) => void;
   private readonly onBus = (msg: LiveMessage): void => this.route(msg);
+  private readonly localViewer: boolean;
 
   constructor(private readonly deps: GatewayDeps) {
     this.nowSec = deps.nowSec ?? (() => Math.floor(Date.now() / 1000));
     this.log = deps.log ?? ((m) => console.log(`[gateway] ${m}`));
+    this.localViewer = deps.localViewer === 'admin' && process.env.NODE_ENV !== 'production';
+    if (deps.localViewer === 'admin') {
+      if (this.localViewer) this.log('LOCAL_VIEWER=admin: anonymous sockets are treated as admin (dev only)');
+      else this.log('WARNING: LOCAL_VIEWER is set but NODE_ENV=production: IGNORED. Anonymous sockets stay anonymous.');
+    }
     this.verifyKey = deps.jwtSecret ? new TextEncoder().encode(deps.jwtSecret) : null;
     if (!this.verifyKey) this.log('SUPABASE_JWT_SECRET unset: signed-in users are refused, anonymous sockets get the free feed');
   }
@@ -198,6 +206,11 @@ export class Gateway {
     s.userId = userId;
     s.plan = plan;
     s.admin = userId !== null && this.deps.adminIds.has(userId);
+    if (userId === null && this.localViewer) {
+      // The web has no admin hint for a guest socket, so 'pro' is what tells the dashboard to show the full view.
+      s.admin = true;
+      s.plan = plan = 'pro';
+    }
     s.ready = false;
     this.send(s, { t: 'plan', plan });
     await this.sendSnapshot(s);

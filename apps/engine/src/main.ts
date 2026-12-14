@@ -133,6 +133,7 @@ async function main(): Promise<void> {
     jwtSecret: process.env.SUPABASE_JWT_SECRET,
     publicMode,
     adminIds,
+    localViewer: process.env.LOCAL_VIEWER === 'admin' ? 'admin' : null,
     planFor: (userId) => repo.planFor(db, userId),
     snapshotState: () => runner.snapshotState(),
     recentResults: async (opts) => (await repo.recentResults(db, opts)).map(toResultSummary),

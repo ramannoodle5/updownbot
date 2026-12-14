@@ -104,10 +104,12 @@ export function Dashboard({ initialKind, liveUrl, isAdmin, paper, guest, today }
   useCalloutSound(live, prefs);
   const nowMs = useNowMs();
 
-  const entitled = live.plan === 'pro' || isAdmin;
+  // A guest socket (no Supabase) only gets 'pro' from the engine's dev-only LOCAL_VIEWER mode: treat it as admin.
+  const admin = isAdmin || (guest && live.plan === 'pro');
+  const entitled = live.plan === 'pro' || admin;
   const todayRows = useMemo(() => mergeTodayRows(today, live.results), [today, live.results]);
   const active = live.activeCall;
-  const mode = panelMode({ plan: live.plan, isAdmin, hasCall: !!active, paper });
+  const mode = panelMode({ plan: live.plan, isAdmin: admin, hasCall: !!active, paper });
 
   const pick = (k: MarketKind) => {
     setKind(k);
