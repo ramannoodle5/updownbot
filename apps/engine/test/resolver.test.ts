@@ -43,6 +43,10 @@ describe('resolver', () => {
     const fee = takerFee(0.52) * shares;
     expect(holdPnl(0.52, true)).toBeCloseTo(shares - 100 - fee, 12);
     expect(holdPnl(0.52, false)).toBeCloseTo(-100 - fee, 12);
+    // A 50/50 resolution pays $0.50 a share: shares × 0.5 − cost (cost includes the entry fee).
+    expect(holdPnl(0.52, 'VOID')).toBeCloseTo(shares * 0.5 - (100 + fee), 12);
+    expect(holdPnl(0.4, 'VOID')).toBeGreaterThan(0); // bought under 50¢: a void still gains
+    expect(holdPnl(0.6, 'VOID')).toBeLessThan(0);
   });
 
   it('UP outcome on UP call → WIN with pnl', async () => {
@@ -66,8 +70,11 @@ describe('resolver', () => {
     const row = calloutRow();
     const s = setup([row], { [row.slug]: 'VOID' }, row.windowEnd + 200);
     await s.resolver.runOnce();
-    expect(s.resolved).toEqual([[row.id, 'VOID', 0]]); // not LOSS: no pnl, out of the win rate
-    expect(s.msgs).toEqual([{ t: 'result', callId: row.id, outcome: 'VOID', summary: toResultSummary({ ...row, outcome: 'VOID', pnlUsd: 0 }) }]);
+    // Not LOSS (out of the win rate); P&L at the $0.50 payout: 100/0.52 shares × 0.5 − $100 − fee.
+    const pnl = holdPnl(0.52, 'VOID');
+    expect(pnl).toBeCloseTo((100 / 0.52) * 0.5 - 100 - takerFee(0.52) * (100 / 0.52), 12);
+    expect(s.resolved).toEqual([[row.id, 'VOID', pnl]]);
+    expect(s.msgs).toEqual([{ t: 'result', callId: row.id, outcome: 'VOID', summary: toResultSummary({ ...row, outcome: 'VOID', pnlUsd: pnl }) }]);
     expect(s.settled).toEqual([[row.id, 'VOID']]);
 
     const noFill = calloutRow({ id: 'nf', slug: 'nf', entryFill: null });

@@ -27,18 +27,23 @@ export interface Resolver {
   stop(): void;
 }
 
-/** P&L of holding $stake to settlement, bought at `entry`, with the taker fee on entry. */
-export function holdPnl(entry: number, won: boolean, stakeUsd = config.entryStakeUsd): number {
+/**
+ * P&L of holding $stake to settlement, bought at `entry`, with the taker fee on entry. `result`:
+ * true = won ($1 a share), false = lost ($0), 'VOID' = a 50/50 resolution ($0.50 a share), the same
+ * payout scalpRunner and the backtest edge sim use. Settlement itself pays no fee.
+ */
+export function holdPnl(entry: number, result: boolean | 'VOID', stakeUsd = config.entryStakeUsd): number {
   const shares = stakeUsd / entry;
-  const fee = takerFee(entry) * shares;
-  return won ? shares - stakeUsd - fee : -stakeUsd - fee;
+  const cost = stakeUsd + takerFee(entry) * shares;
+  const payout = result === 'VOID' ? 0.5 : result ? 1 : 0;
+  return shares * payout - cost;
 }
 
 const errMsg = (err: unknown): string => (err as Error)?.message ?? String(err);
 
 /**
  * Polls Gamma for ended, unresolved callouts. UP/DOWN → WIN/LOSS by direction (P&L at the 10 s
- * fill; NULL without one); VOID → VOID with P&L 0 (NULL without a fill). Gamma usually lags a few minutes, so
+ * fill; NULL without one); VOID → VOID with the 50/50 payout's P&L (NULL without a fill). Gamma usually lags a few minutes, so
  * unresolved calls are simply retried; after 30 min a warning is logged once.
  */
 export function startResolver(deps: ResolverDeps): Resolver {
@@ -60,7 +65,7 @@ export function startResolver(deps: ResolverDeps): Resolver {
     // P&L only from the 10 s $100 entry fill. Without one the outcome is recorded and pnl stays
     // NULL (left out of ROI), never estimated from the ask at publish.
     const entry = row.entryFill;
-    const pnl = entry === null ? null : outcome === 'VOID' ? 0 : holdPnl(entry, outcome === 'WIN');
+    const pnl = entry === null ? null : holdPnl(entry, outcome === 'VOID' ? 'VOID' : outcome === 'WIN');
     if (!(await deps.resolveCallout(row.id, outcome, pnl))) return; // already resolved elsewhere
     warned.delete(row.id);
     log(`${row.id} ${row.direction} → ${result}: ${outcome} ${pnl === null ? 'pnl n/a (no entry fill)' : `${pnl.toFixed(2)} USD`}`);
