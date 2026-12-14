@@ -1,0 +1,18 @@
+# Caddy terminates TLS (free Let's Encrypt certificates, renewed automatically) in front of the
+# engine. Point a DNS A record for LIVE_DOMAIN (e.g. live.example.com) at this server first.
+#   wss://LIVE_DOMAIN/live    → engine gateway (WebSockets pass straight through)
+#   https://LIVE_DOMAIN/healthz → engine health (200 healthy / 503 feeds stale), for uptime monitors
+{$LIVE_DOMAIN} {
+	handle /healthz {
+		reverse_proxy engine:8081
+	}
+	handle {
+		reverse_proxy engine:8080
+	}
+}
+
+# Self-hosting the website as well (compose profile "web") instead of Vercel? Set SITE_DOMAIN in
+# .env, point its DNS here, and uncomment:
+# {$SITE_DOMAIN} {
+# 	reverse_proxy web:3000
+# }

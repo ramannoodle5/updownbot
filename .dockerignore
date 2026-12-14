@@ -1,0 +1,19 @@
+**/node_modules
+**/.next
+**/test-results
+**/playwright-report
+**/.env
+**/.env.*
+!**/.env.example
+.git
+.claude
+.superpowers
+screenshots
+apps/backtest/data
+apps/backtest/reports
+docs
+# Tests are not part of any image (and `next build` would type-check them without vitest installed).
+apps/*/test
+apps/web/e2e
+packages/*/test
+scripts

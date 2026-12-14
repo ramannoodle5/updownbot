@@ -9,7 +9,12 @@
   ],
   "scripts": {
     "test": "vitest run",
-    "typecheck": "tsc -p packages/core --noEmit && tsc -p apps/engine --noEmit && tsc -p apps/backtest --noEmit && tsc -p apps/web --noEmit --incremental false"
+    "typecheck": "tsc -p packages/core --noEmit && tsc -p apps/engine --noEmit && tsc -p apps/backtest --noEmit && tsc -p apps/web --noEmit --incremental false && tsc -p scripts --noEmit",
+    "db:migrate": "tsx apps/engine/src/db/migrate.ts",
+    "engine": "tsx apps/engine/src/main.ts",
+    "web:dev": "npm run -w web dev",
+    "web:build": "npm run -w web build",
+    "smoke": "tsx scripts/smoke.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

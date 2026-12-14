@@ -1,0 +1,110 @@
+# Production stack for one server (e.g. a Hetzner VPS in Falkenstein or Nuremberg; see docs/OPERATIONS.md).
+#
+#   docker compose -f docker-compose.prod.yml up -d --build                     # engine + Caddy (database: Supabase)
+#   docker compose -f docker-compose.prod.yml --profile localdb up -d --build   # + Postgres on this server
+#   docker compose -f docker-compose.prod.yml --profile web up -d --build       # + the website (instead of Vercel)
+#
+# Every setting comes from ./.env (copy .env.example). Nothing here holds a secret.
+name: dexup
+
+services:
+  # Optional: only when the database lives on this server instead of Supabase. Not published to
+  # the internet; the engine and web reach it as host "postgres". Then set
+  # DATABASE_URL=postgres://dexup:<POSTGRES_PASSWORD>@postgres:5432/dexup in .env.
+  postgres:
+    image: postgres:16
+    profiles: ["localdb"]
+    restart: always
+    environment:
+      POSTGRES_USER: dexup
+      POSTGRES_DB: dexup
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dexup}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dexup -d dexup"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # Applies migrations on start (idempotent), then runs feeds, callouts, gateway, resolver, push
+  # and the daily hash. Gateway on 8080 and /healthz on 8081, reachable only through Caddy.
+  engine:
+    build:
+      context: .
+      dockerfile: apps/engine/Dockerfile
+    image: dexup-engine
+    restart: always
+    init: true
+    env_file: .env
+    environment:
+      GATEWAY_PORT: "8080"
+      HEALTH_PORT: "8081"
+    expose: ["8080", "8081"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+        required: false
+    # Marks the container unhealthy when feeds are stale (> 3 s). Docker does not restart on
+    # "unhealthy" by itself; the engine keeps reconnecting its feeds and calls nothing meanwhile.
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8081/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 90s
+      retries: 3
+    stop_grace_period: 15s
+    logging:
+      driver: json-file
+      options: { max-size: "20m", max-file: "10" }
+
+  # TLS for wss://LIVE_DOMAIN/live (and SITE_DOMAIN when self-hosting the web). See deploy/Caddyfile.
+  caddy:
+    image: caddy:2
+    restart: always
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      LIVE_DOMAIN: ${LIVE_DOMAIN:?set LIVE_DOMAIN in .env, e.g. live.example.com}
+      SITE_DOMAIN: ${SITE_DOMAIN:-}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [engine]
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  # Optional: the website on this server instead of Vercel.
+  web:
+    profiles: ["web"]
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      args:
+        NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL:-}
+        NEXT_PUBLIC_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY:-}
+        NEXT_PUBLIC_VAPID_PUBLIC_KEY: ${NEXT_PUBLIC_VAPID_PUBLIC_KEY:-}
+        NEXT_PUBLIC_SITE_URL: ${NEXT_PUBLIC_SITE_URL:-}
+    image: dexup-web
+    restart: always
+    init: true
+    env_file: .env
+    expose: ["3000"]
+    depends_on:
+      engine:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+        required: false
+    logging:
+      driver: json-file
+      options: { max-size: "20m", max-file: "5" }
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:
