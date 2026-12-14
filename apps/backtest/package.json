@@ -1,0 +1,22 @@
+{
+  "name": "@dexup/backtest",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "download": "tsx src/main.ts download",
+    "bars": "tsx src/main.ts bars",
+    "train": "tsx src/main.ts train",
+    "verify-labels": "tsx src/main.ts verify-labels",
+    "edge-sim": "tsx src/main.ts edge-sim"
+  },
+  "dependencies": {
+    "@dexup/core": "*",
+    "csv-parse": "^7.0.3",
+    "yauzl": "^3.4.0"
+  },
+  "devDependencies": {
+    "@types/yauzl": "^3.4.0",
+    "tsx": "^4.19.0"
+  }
+}

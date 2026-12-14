@@ -1,0 +1,7 @@
+agg_trade_id,price,quantity,first_trade_id,last_trade_id,transact_time,is_buyer_maker
+1,100.0,1.0,1,1,1797033600100,false
+2,101.0,2.0,2,2,1797033600900,true
+3,99.5,0.5,3,3,1797033601200,true
+4,102.0,3.0,4,4,1797033604050,false
+5,102.5,1.0,5,5,1797033604500,false
+6,101.5,4000,6,6,1797033605000,true
