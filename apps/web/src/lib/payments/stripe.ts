@@ -59,6 +59,27 @@ function fromSubscription(sub: Stripe.Subscription, fallbackUserId?: string | nu
   };
 }
 
+/**
+ * Before a downgrade: does this customer hold another subscription that still gives Pro (active or
+ * trialing, for the same user)? Then the user keeps Pro until that one's period end. A failed list
+ * throws, so the webhook answers 500 and Stripe retries, rather than wrongly downgrading.
+ */
+async function keepProFromOtherSubscription(stripe: Stripe, change: PlanChange, endedId: string): Promise<PlanChange> {
+  if (change.plan === 'pro' || !change.customerId) return change;
+  const list = await stripe.subscriptions.list({ customer: change.customerId, status: 'all', limit: 100 });
+  const keep = list.data.find(
+    (s) => s.id !== endedId && PRO_STATUSES.has(s.status) && (!s.metadata?.userId || s.metadata.userId === change.userId),
+  );
+  return keep ? { ...change, plan: 'pro', until: periodEnd(keep) } : change;
+}
+
+/** Re-reads a subscription and maps it to a plan change, keeping Pro if another subscription still gives it. */
+async function planFromSubscription(stripe: Stripe, subId: string, fallbackUserId?: string | null): Promise<PlanChange | null> {
+  const sub = await stripe.subscriptions.retrieve(subId);
+  const change = fromSubscription(sub, fallbackUserId);
+  return change ? keepProFromOtherSubscription(stripe, change, sub.id) : null;
+}
+
 /** Builds the Stripe provider. `deps` is resolved per call so env changes and test doubles apply. */
 export function createStripeProvider(deps: () => StripeDeps): PaymentProvider {
   return {
@@ -104,13 +125,12 @@ export function createStripeProvider(deps: () => StripeDeps): PaymentProvider {
           const s = event.data.object;
           const subId = idOf(s.subscription);
           if (s.mode !== 'subscription' || !subId || s.payment_status === 'unpaid') return null;
-          const sub = await d.stripe.subscriptions.retrieve(subId);
-          return fromSubscription(sub, s.client_reference_id ?? s.metadata?.userId);
+          return planFromSubscription(d.stripe, subId, s.client_reference_id ?? s.metadata?.userId);
         }
         case 'customer.subscription.created':
         case 'customer.subscription.updated':
         case 'customer.subscription.deleted':
-          return fromSubscription(await d.stripe.subscriptions.retrieve(event.data.object.id));
+          return planFromSubscription(d.stripe, event.data.object.id);
         default:
           return null;
       }

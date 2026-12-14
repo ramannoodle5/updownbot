@@ -2,12 +2,14 @@ import { and, eq } from 'drizzle-orm';
 import { getSessionPlan } from '../../../../lib/auth';
 import { getDb } from '../../../../lib/db/client';
 import { pushSubscriptions } from '../../../../lib/db/schema';
+import { forbiddenOrigin, sameOrigin } from '../../../../lib/origin';
 import { parsePushBody } from '../../../../lib/pushSub';
 
 const noStore = { 'cache-control': 'no-store' };
 
-/** Body: `{ subscription: PushSubscriptionJSON, aPlusOnly: boolean }`. Signed-in Pro (or admin) only. */
+/** Body: `{ subscription: PushSubscriptionJSON, aPlusOnly: boolean }`. Signed-in Pro (or admin) only, same origin. */
 export async function POST(request: Request): Promise<Response> {
+  if (!sameOrigin(request)) return forbiddenOrigin();
   const viewer = await getSessionPlan();
   if (!viewer.userId) return Response.json({ error: 'sign in first' }, { status: 401, headers: noStore });
   if (viewer.plan !== 'pro' && !viewer.isAdmin) return Response.json({ error: 'push alerts are for Pro' }, { status: 403, headers: noStore });
@@ -24,8 +26,9 @@ export async function POST(request: Request): Promise<Response> {
   return Response.json({ ok: true }, { headers: noStore });
 }
 
-/** Body: `{ endpoint }`. Removes this browser's subscription (only the caller's own). */
+/** Body: `{ endpoint }`. Removes this browser's subscription (only the caller's own), same origin. */
 export async function DELETE(request: Request): Promise<Response> {
+  if (!sameOrigin(request)) return forbiddenOrigin();
   const viewer = await getSessionPlan();
   if (!viewer.userId) return Response.json({ error: 'sign in first' }, { status: 401, headers: noStore });
   const body = (await request.json().catch(() => null)) as { endpoint?: unknown } | null;

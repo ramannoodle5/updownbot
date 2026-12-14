@@ -3,7 +3,12 @@ import { LOCAL_USER_ID } from '../../../../lib/env';
 import { getPaymentProvider, InvalidSignatureError, PaymentsNotConfiguredError } from '../../../../lib/payments';
 import { savePlan } from '../../../../lib/profiles';
 
-/** Stripe → plan changes (checkout.session.completed, customer.subscription.updated|deleted). */
+/**
+ * Stripe → plan changes (checkout.session.completed, customer.subscription.updated|deleted).
+ * A downgrade is only saved after the provider has listed the customer's subscriptions and found
+ * none that still gives Pro (lib/payments/stripe.ts); if that lookup fails this answers 500 and
+ * Stripe retries, so a user is never downgraded on a guess.
+ */
 export async function POST(request: Request): Promise<Response> {
   const raw = await request.text();
   const signature = request.headers.get('stripe-signature') ?? '';

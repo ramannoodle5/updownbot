@@ -11,9 +11,20 @@ function configuredSite(): URL | null {
   }
 }
 
-/** Canonical site URL (no trailing slash). Blank or invalid env falls back to localhost. */
+let warned = false;
+
+/**
+ * Canonical site URL (no trailing slash). Blank or invalid env falls back to localhost; in production
+ * that is a misconfiguration (links in Stripe redirects and share posts would point at localhost), so it
+ * is logged loudly, once per process. It does not throw: `next build` runs with NODE_ENV=production.
+ */
 export function siteUrl(): string {
-  return (configuredSite()?.href ?? DEFAULT_SITE).replace(/\/$/, '');
+  const site = configuredSite();
+  if (!site && process.env.NODE_ENV === 'production' && !warned) {
+    warned = true;
+    console.error('[CONFIG] NEXT_PUBLIC_SITE_URL is unset or invalid in production: links fall back to http://localhost:3000. Set it to the public site URL.');
+  }
+  return (site?.href ?? DEFAULT_SITE).replace(/\/$/, '');
 }
 
 /** Origin of the configured site, or null when it is not configured. */

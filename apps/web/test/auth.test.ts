@@ -213,6 +213,35 @@ describe('siteUrl', () => {
     if (saved === undefined) delete process.env.NEXT_PUBLIC_SITE_URL;
     else process.env.NEXT_PUBLIC_SITE_URL = saved;
   });
+
+  it('in production an unset or invalid site URL is logged loudly (once), never silent', async () => {
+    const env = process.env as Record<string, string | undefined>;
+    const saved = { url: env.NEXT_PUBLIC_SITE_URL, node: env.NODE_ENV };
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.resetModules();
+    const { siteUrl } = await import('../src/lib/site');
+    try {
+      env.NODE_ENV = 'development';
+      delete env.NEXT_PUBLIC_SITE_URL;
+      expect(siteUrl()).toBe('http://localhost:3000');
+      expect(err).not.toHaveBeenCalled();
+      env.NODE_ENV = 'production';
+      env.NEXT_PUBLIC_SITE_URL = 'https://dexup.app';
+      siteUrl();
+      expect(err).not.toHaveBeenCalled();
+      delete env.NEXT_PUBLIC_SITE_URL;
+      expect(siteUrl()).toBe('http://localhost:3000');
+      siteUrl();
+      expect(err).toHaveBeenCalledTimes(1);
+      expect(String(err.mock.calls[0]![0])).toMatch(/NEXT_PUBLIC_SITE_URL/);
+    } finally {
+      for (const [k, v] of [['NEXT_PUBLIC_SITE_URL', saved.url], ['NODE_ENV', saved.node]] as const) {
+        if (v === undefined) delete env[k];
+        else env[k] = v;
+      }
+      err.mockRestore();
+    }
+  });
 });
 
 describe('GET /api/checkout?plan= (the post-login hop straight into checkout)', () => {

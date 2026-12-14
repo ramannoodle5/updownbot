@@ -1,4 +1,38 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SessionPlan } from '../src/lib/auth';
+import type { PaymentProvider } from '../src/lib/payments';
+
+/**
+ * Every module is imported once, statically, when the file loads, and the doubles are switched per
+ * test. No vi.resetModules or dynamic imports inside tests: those re-evaluated the auth, Stripe and
+ * database modules in every test, which made this file slow and timing-dependent under a full run.
+ * Everything under test reads process.env at call time, so changing env per test is enough.
+ */
+const doubles = vi.hoisted(() => ({
+  session: null as SessionPlan | null,
+  provider: null as Partial<PaymentProvider> | null,
+  savePlan: null as ((...a: unknown[]) => Promise<void>) | null,
+}));
+
+vi.mock('next/headers', () => ({ cookies: async () => ({ getAll: () => [], set: () => {} }) }));
+vi.mock('../src/lib/auth', async (orig) => {
+  const real = await orig<typeof import('../src/lib/auth')>();
+  return { ...real, getSessionPlan: () => (doubles.session ? Promise.resolve(doubles.session) : real.getSessionPlan()) };
+});
+vi.mock('../src/lib/payments', async (orig) => {
+  const real = await orig<typeof import('../src/lib/payments')>();
+  return { ...real, getPaymentProvider: () => (doubles.provider as PaymentProvider | null) ?? real.getPaymentProvider() };
+});
+vi.mock('../src/lib/profiles', async (orig) => {
+  const real = await orig<typeof import('../src/lib/profiles')>();
+  return { ...real, savePlan: (...a: Parameters<typeof real.savePlan>) => (doubles.savePlan ? doubles.savePlan(...a) : real.savePlan(...a)) };
+});
+
+import { getSessionPlan, getViewer } from '../src/lib/auth';
+import { localUserEnabled } from '../src/lib/env';
+import * as checkout from '../src/app/api/checkout/route';
+import * as portal from '../src/app/api/portal/route';
+import * as webhook from '../src/app/api/stripe/webhook/route';
 
 const ENV = ['LOCAL_USER', 'NODE_ENV', 'NEXT_PUBLIC_SUPABASE_URL', 'NEXT_PUBLIC_SUPABASE_ANON_KEY', 'ADMIN_USER_IDS'] as const;
 const saved: Record<string, string | undefined> = {};
@@ -9,8 +43,9 @@ beforeEach(() => {
   for (const k of ENV) saved[k] = env[k];
   for (const k of ['LOCAL_USER', 'NEXT_PUBLIC_SUPABASE_URL', 'NEXT_PUBLIC_SUPABASE_ANON_KEY', 'ADMIN_USER_IDS']) delete env[k];
   env.NODE_ENV = 'development';
-  vi.resetModules();
-  vi.doMock('next/headers', () => ({ cookies: async () => ({ getAll: () => [], set: () => {} }) }));
+  doubles.session = null;
+  doubles.provider = null;
+  doubles.savePlan = null;
 });
 
 afterEach(() => {
@@ -18,16 +53,12 @@ afterEach(() => {
     if (saved[k] === undefined) delete env[k];
     else env[k] = saved[k];
   }
-  vi.doUnmock('next/headers');
-  vi.doUnmock('../src/lib/auth');
-  vi.doUnmock('../src/lib/payments');
   vi.restoreAllMocks();
 });
 
 describe('local dev session (LOCAL_USER=pro)', () => {
   it('returns the fixed local Pro admin only with LOCAL_USER=pro, non-production, no Supabase', async () => {
     env.LOCAL_USER = 'pro';
-    const { getViewer, getSessionPlan } = await import('../src/lib/auth');
     await expect(getViewer()).resolves.toEqual({
       configured: true, userId: LOCAL_ID, email: 'owner@localhost', plan: 'pro', isAdmin: true, local: true,
     });
@@ -35,7 +66,6 @@ describe('local dev session (LOCAL_USER=pro)', () => {
   });
 
   it('is off without LOCAL_USER, or with another value', async () => {
-    const { getViewer } = await import('../src/lib/auth');
     expect((await getViewer()).userId).toBeNull();
     env.LOCAL_USER = 'free';
     expect((await getViewer()).userId).toBeNull();
@@ -45,7 +75,6 @@ describe('local dev session (LOCAL_USER=pro)', () => {
     env.LOCAL_USER = 'pro';
     env.NODE_ENV = 'production';
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const { getViewer } = await import('../src/lib/auth');
     const v = await getViewer();
     expect(v.userId).toBeNull();
     expect(v.plan).toBe('free');
@@ -53,11 +82,10 @@ describe('local dev session (LOCAL_USER=pro)', () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('LOCAL_USER'));
   });
 
-  it('is ignored when Supabase is configured', async () => {
+  it('is ignored when Supabase is configured', () => {
     env.LOCAL_USER = 'pro';
     env.NEXT_PUBLIC_SUPABASE_URL = 'https://proj.supabase.test';
     env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'anon';
-    const { localUserEnabled } = await import('../src/lib/env');
     expect(localUserEnabled()).toBe(false);
   });
 
@@ -66,13 +94,8 @@ describe('local dev session (LOCAL_USER=pro)', () => {
   it('checkout and portal refuse the local user with 400 and never call the provider', async () => {
     const checkoutUrl = vi.fn();
     const portalUrl = vi.fn();
-    vi.doMock('../src/lib/auth', () => ({ getSessionPlan: async () => ({ userId: LOCAL_ID, plan: 'pro', isAdmin: true }) }));
-    vi.doMock('../src/lib/payments', async (orig) => ({
-      ...(await orig<typeof import('../src/lib/payments')>()),
-      getPaymentProvider: () => ({ checkoutUrl, portalUrl }),
-    }));
-    const checkout = await import('../src/app/api/checkout/route');
-    const portal = await import('../src/app/api/portal/route');
+    doubles.session = { userId: LOCAL_ID, plan: 'pro', isAdmin: true };
+    doubles.provider = { checkoutUrl, portalUrl };
     const c = await checkout.POST(post('/api/checkout'));
     expect(c.status).toBe(400);
     expect(await c.json()).toEqual({ error: 'local dev account' });
@@ -83,16 +106,11 @@ describe('local dev session (LOCAL_USER=pro)', () => {
   });
 
   it('the Stripe webhook refuses a plan change for the local user', async () => {
-    const savePlan = vi.fn();
-    vi.doMock('../src/lib/payments', async (orig) => ({
-      ...(await orig<typeof import('../src/lib/payments')>()),
-      getPaymentProvider: () => ({ handleWebhook: async () => ({ userId: LOCAL_ID, plan: 'pro', until: null }) }),
-    }));
-    vi.doMock('../src/lib/profiles', () => ({ savePlan }));
-    const { POST } = await import('../src/app/api/stripe/webhook/route');
-    const res = await POST(new Request('http://localhost:3000/api/stripe/webhook', { method: 'POST', body: '{}' }));
+    const savePlan = vi.fn(async () => {});
+    doubles.provider = { handleWebhook: async () => ({ userId: LOCAL_ID, plan: 'pro', until: null }) };
+    doubles.savePlan = savePlan;
+    const res = await webhook.POST(new Request('http://localhost:3000/api/stripe/webhook', { method: 'POST', body: '{}' }));
     expect(res.status).toBe(400);
     expect(savePlan).not.toHaveBeenCalled();
-    vi.doUnmock('../src/lib/profiles');
   });
 });

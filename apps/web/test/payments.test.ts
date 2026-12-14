@@ -31,9 +31,20 @@ function subscription(status: string, userId = U1) {
   };
 }
 
-/** Stripe's current view of sub_1 (what a re-retrieve returns). */
+/** Stripe's current view of sub_1 (what a re-retrieve returns); the customer has no other subscriptions. */
 function currentSub(status: string, userId = U1) {
+  customerSubs([]);
   return vi.spyOn(stripe.subscriptions, 'retrieve').mockResolvedValue(subscription(status, userId) as never);
+}
+
+/** What listing the customer's subscriptions returns (checked before any downgrade). */
+function customerSubs(subs: object[]) {
+  return vi.spyOn(stripe.subscriptions, 'list').mockResolvedValue({ object: 'list', data: subs, has_more: false } as never);
+}
+
+const PERIOD_END_2 = 1_805_270_400; // 2027-03-17T00:00:00Z
+function otherSub(status: string, userId = U1) {
+  return { ...subscription(status, userId), id: 'sub_2', items: { object: 'list', data: [{ id: 'si_2', current_period_end: PERIOD_END_2 }] } };
 }
 
 function provider(overrides: Partial<StripeDeps> = {}) {
@@ -120,6 +131,37 @@ describe('stripe provider webhooks', () => {
     expect(await provider().handleWebhook(del.payload, del.signature)).toMatchObject({ plan: 'free' });
     const stale = signed(evt('customer.subscription.updated', subscription('active')));
     expect(await provider().handleWebhook(stale.payload, stale.signature)).toMatchObject({ plan: 'free', until: null });
+  });
+
+  it('a downgrade first lists the customer: another active or trialing subscription keeps Pro', async () => {
+    currentSub('canceled');
+    const list = customerSubs([subscription('canceled'), otherSub('active')]);
+    const del = signed(evt('customer.subscription.deleted', subscription('canceled')));
+    expect(await provider().handleWebhook(del.payload, del.signature)).toEqual({
+      userId: U1, plan: 'pro', until: new Date(PERIOD_END_2 * 1000), customerId: 'cus_1',
+    });
+    expect(list).toHaveBeenCalledWith({ customer: 'cus_1', status: 'all', limit: 100 });
+    customerSubs([otherSub('trialing')]);
+    expect(await provider().handleWebhook(del.payload, del.signature)).toMatchObject({ plan: 'pro' });
+  });
+
+  it('a downgrade stands when the other subscriptions are not active, or belong to another user', async () => {
+    currentSub('canceled');
+    customerSubs([otherSub('past_due'), otherSub('canceled'), otherSub('active', U9)]);
+    const del = signed(evt('customer.subscription.deleted', subscription('canceled')));
+    expect(await provider().handleWebhook(del.payload, del.signature)).toMatchObject({ plan: 'free', until: null });
+  });
+
+  it('an upgrade never needs the list; a failed list throws (Stripe retries) instead of downgrading', async () => {
+    currentSub('active');
+    const list = customerSubs([]);
+    const up = signed(evt('customer.subscription.updated', subscription('active')));
+    expect(await provider().handleWebhook(up.payload, up.signature)).toMatchObject({ plan: 'pro' });
+    expect(list).not.toHaveBeenCalled();
+    currentSub('canceled');
+    vi.spyOn(stripe.subscriptions, 'list').mockRejectedValue(new Error('stripe down'));
+    const del = signed(evt('customer.subscription.deleted', subscription('canceled')));
+    await expect(provider().handleWebhook(del.payload, del.signature)).rejects.toThrow('stripe down');
   });
 
   it('ignores events it does not handle and subscriptions without a user', async () => {
@@ -221,7 +263,10 @@ describe('POST /api/stripe/webhook', () => {
       class FakeStripe extends Real {
         constructor(key: string) {
           super(key);
-          (this as unknown as { subscriptions: unknown }).subscriptions = { retrieve: async () => subscription(status, userId) };
+          (this as unknown as { subscriptions: unknown }).subscriptions = {
+            retrieve: async () => subscription(status, userId),
+            list: async () => ({ object: 'list', data: [], has_more: false }),
+          };
         }
       }
       return { default: FakeStripe };
