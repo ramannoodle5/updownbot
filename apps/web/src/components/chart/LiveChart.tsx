@@ -1,0 +1,159 @@
+'use client';
+
+import type { Bar, MarketKind, MarketWindow } from '@dexup/core';
+import {
+  CandlestickSeries, ColorType, createChart, createSeriesMarkers, CrosshairMode, HistogramSeries, LineStyle,
+  type IChartApi, type IPriceLine, type ISeriesApi, type ISeriesMarkersPluginApi, type Time, type UTCTimestamp,
+} from 'lightweight-charts';
+import { useEffect, useMemo, useRef } from 'react';
+import type { ResultSummary } from '../../../../engine/src/bus.ts';
+import { buildMarkers, CHART_COLORS, toCandles, toVolume } from '../../lib/chartData';
+import { cn } from '../../lib/cn';
+import type { CallState } from '../../lib/live';
+import { WindowLines } from './windowLines';
+
+export type ChartInterval = '1m' | '15s';
+
+export interface LiveChartProps {
+  kind: MarketKind;
+  bars: Bar[];
+  interval: ChartInterval;
+  window: MarketWindow | null;
+  priceToBeat: number | null;
+  priceToBeatEst: boolean;
+  calls: CallState[];
+  results: ResultSummary[];
+  className?: string;
+}
+
+interface Api {
+  chart: IChartApi;
+  candles: ISeriesApi<'Candlestick'>;
+  buy: ISeriesApi<'Histogram'>;
+  sell: ISeriesApi<'Histogram'>;
+  markers: ISeriesMarkersPluginApi<Time>;
+  lines: WindowLines;
+  ptb: IPriceLine | null;
+  /** First bar time and length last drawn, to update incrementally when only the tail moved. */
+  drawn: { first: number; len: number; interval: ChartInterval } | null;
+}
+
+const ts = (t: number) => t as UTCTimestamp;
+const hhmm = (t: number, seconds: boolean) =>
+  new Date(t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', ...(seconds ? { second: '2-digit' } : {}) });
+
+export function priceToBeatTitle(est: boolean): string {
+  return est ? 'price to beat (est.)' : 'price to beat';
+}
+
+/**
+ * Live BTC chart (lightweight-charts v5): candles, a buy (violet, up) vs sell (muted, down) volume
+ * pane, the price-to-beat line, window start/close lines, and ▲/▼ grade markers that gain ✅/❌.
+ */
+export function LiveChart({ kind, bars, interval, window, priceToBeat, priceToBeatEst, calls, results, className }: LiveChartProps) {
+  const el = useRef<HTMLDivElement>(null);
+  const api = useRef<Api | null>(null);
+  const intervalSec = interval === '15s' ? 15 : 60;
+  const markers = useMemo(() => buildMarkers(calls, results, intervalSec, kind), [calls, results, intervalSec, kind]);
+
+  useEffect(() => {
+    const node = el.current;
+    if (!node) return;
+    const chart = createChart(node, {
+      autoSize: true,
+      layout: {
+        background: { type: ColorType.Solid, color: 'transparent' },
+        textColor: CHART_COLORS.muted,
+        fontFamily: 'Inter, ui-sans-serif, system-ui, sans-serif',
+        attributionLogo: true,
+        panes: { separatorColor: CHART_COLORS.border, enableResize: false },
+      },
+      grid: { vertLines: { color: CHART_COLORS.grid }, horzLines: { color: CHART_COLORS.grid } },
+      crosshair: { mode: CrosshairMode.Normal },
+      rightPriceScale: { borderColor: CHART_COLORS.border },
+      timeScale: {
+        borderColor: CHART_COLORS.border,
+        timeVisible: true,
+        rightOffset: 6,
+        tickMarkFormatter: (t: Time) => (typeof t === 'number' ? hhmm(t, false) : null),
+      },
+      localization: { timeFormatter: (t: Time) => (typeof t === 'number' ? hhmm(t, true) : '') },
+    });
+    const candles = chart.addSeries(CandlestickSeries, {
+      upColor: CHART_COLORS.upSolid,
+      borderUpColor: CHART_COLORS.up,
+      wickUpColor: CHART_COLORS.up,
+      downColor: CHART_COLORS.down,
+      borderDownColor: CHART_COLORS.down,
+      wickDownColor: CHART_COLORS.down,
+      priceFormat: { type: 'price', precision: 2, minMove: 0.01 },
+    });
+    const vol = { priceFormat: { type: 'volume' as const }, priceLineVisible: false, lastValueVisible: false };
+    const buy = chart.addSeries(HistogramSeries, { ...vol, color: CHART_COLORS.buyVol }, 1);
+    const sell = chart.addSeries(HistogramSeries, { ...vol, color: CHART_COLORS.sellVol }, 1);
+    chart.panes()[1]?.setStretchFactor(0.28);
+    const lines = new WindowLines();
+    candles.attachPrimitive(lines);
+    api.current = { chart, candles, buy, sell, markers: createSeriesMarkers(candles, []), lines, ptb: null, drawn: null };
+    return () => {
+      api.current = null;
+      chart.remove();
+    };
+  }, []);
+
+  // Bars: full redraw when the series changes shape, otherwise only the last candle moves.
+  useEffect(() => {
+    const a = api.current;
+    if (!a) return;
+    const first = bars[0]?.t ?? 0;
+    const d = a.drawn;
+    const last = bars.at(-1);
+    const sameHead = d && d.interval === interval && d.first === first;
+    if (last && sameHead && (bars.length === d.len || bars.length === d.len + 1)) {
+      a.candles.update({ time: ts(last.t), open: last.o, high: last.h, low: last.l, close: last.c });
+      a.buy.update({ time: ts(last.t), value: last.buyVol });
+      a.sell.update({ time: ts(last.t), value: -last.sellVol });
+    } else {
+      const v = toVolume(bars);
+      a.candles.setData(toCandles(bars).map((c) => ({ ...c, time: ts(c.time) })));
+      a.buy.setData(v.buy.map((p) => ({ ...p, time: ts(p.time) })));
+      a.sell.setData(v.sell.map((p) => ({ ...p, time: ts(p.time) })));
+      if (!d || d.interval !== interval) {
+        a.chart.applyOptions({ timeScale: { secondsVisible: interval === '15s' } });
+        a.chart.timeScale().scrollToRealTime();
+      }
+    }
+    a.drawn = { first, len: bars.length, interval };
+    a.lines.set(window, bars, intervalSec);
+  }, [bars, interval, intervalSec, window]);
+
+  useEffect(() => {
+    const a = api.current;
+    if (!a) return;
+    if (a.ptb) a.candles.removePriceLine(a.ptb);
+    a.ptb = priceToBeat === null ? null : a.candles.createPriceLine({
+      price: priceToBeat,
+      color: CHART_COLORS.up,
+      lineWidth: 1,
+      lineStyle: LineStyle.Dashed,
+      axisLabelVisible: true,
+      title: priceToBeatTitle(priceToBeatEst),
+    });
+  }, [priceToBeat, priceToBeatEst]);
+
+  useEffect(() => {
+    api.current?.markers.setMarkers(markers.map((m) => ({ ...m, time: ts(m.time) })));
+  }, [markers]);
+
+  return (
+    <div
+      ref={el}
+      data-testid="live-chart"
+      data-markers={markers.map((m) => m.text).join('|')}
+      data-price-to-beat={priceToBeat === null ? '' : `${priceToBeat}${priceToBeatEst ? ' est' : ''}`}
+      role="img"
+      aria-label={`Live Bitcoin ${interval === '15s' ? '15-second' : '1-minute'} chart with callout markers`}
+      className={cn('relative h-full w-full', className)}
+    />
+  );
+}

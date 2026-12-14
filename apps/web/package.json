@@ -15,6 +15,7 @@
     "@supabase/ssr": "^0.12.7",
     "@supabase/supabase-js": "^2.120.0",
     "drizzle-orm": "^0.44.7",
+    "lightweight-charts": "5.4.0",
     "next": "16.5.1",
     "postgres": "^3.4.11",
     "react": "19.3.1",
