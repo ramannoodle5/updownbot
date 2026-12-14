@@ -29,7 +29,12 @@ const config = {
   bigTradeUsd: 250000,
   /** Only implemented venue; setting exists so Polymarket US can be added (§6.4). */
   venue: 'polymarket-intl' as 'polymarket-intl',
-  scalpRules: [] as ScalpRule[], // Task 8
+  scalpRules: [
+    { id: '5m-a', kind: '5m', tp: 0.15, sl: 0.12, maxHoldSec: 90 },
+    { id: '5m-b', kind: '5m', tp: 0.25, sl: 0.15, maxHoldSec: 180 },
+    { id: '15m-a', kind: '15m', tp: 0.15, sl: 0.12, maxHoldSec: 300 },
+    { id: '15m-b', kind: '15m', tp: 0.25, sl: 0.15, maxHoldSec: 600 },
+  ] as ScalpRule[],
   feeModel: { kind: 'polymarket-crypto', takerRate: 0.05 } as FeeModel,
 };
 

@@ -38,10 +38,14 @@ export interface Bar {
   venueDelta: Record<Venue, number>;
 }
 
-/** Placeholder; fleshed out in Task 8 (scalp shadow). */
 export interface ScalpRule {
   id: string;
-  [key: string]: unknown;
+  kind: MarketKind;
+  /** take-profit distance above entry (price units) */
+  tp: number;
+  /** stop-loss distance below entry (price units) */
+  sl: number;
+  maxHoldSec: number;
 }
 
 export type FeeModel = { kind: 'none' } | { kind: 'polymarket-crypto'; takerRate: number };

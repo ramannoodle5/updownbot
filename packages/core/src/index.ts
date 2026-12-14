@@ -22,3 +22,5 @@ export type {
   PublishedCall,
   EngineEvent,
 } from './state';
+export { openScalp, stepScalp, scalpPnl } from './scalp';
+export type { ScalpPos } from './scalp';
