@@ -9,7 +9,7 @@ function files(dir: string): string[] {
   });
 }
 
-/** Wording from the old Free tier that must not come back (DexUp is paid only). */
+/** Wording from the old Free tier that must not come back (DexUp is paid only; Plan 'free' in code means "no subscription"). */
 const BANNED = [
   /free (account|plan|feed|tier|members?|users?|version|trial)/i,
   /on free\b/i,
@@ -21,15 +21,35 @@ const BANNED = [
   /freeDelaySec/,
 ];
 
-describe('no Free plan in the web app', () => {
-  it('no source file mentions the old free tier', () => {
-    const root = join(__dirname, '..', 'src');
+const ROOTS = {
+  'web src': join(__dirname, '..', 'src'),
+  'web e2e': join(__dirname, '..', 'e2e'),
+  core: join(__dirname, '..', '..', '..', 'packages', 'core', 'src'),
+};
+
+describe('no Free plan anywhere users or code can see it', () => {
+  for (const [name, root] of Object.entries(ROOTS)) {
+    it(`no ${name} file mentions the old free tier`, () => {
+      const hits: string[] = [];
+      for (const f of files(root)) {
+        const text = readFileSync(f, 'utf8');
+        for (const re of BANNED) {
+          const m = text.match(re);
+          if (m) hits.push(`${f.slice(root.length + 1)}: "${m[0]}"`);
+        }
+      }
+      expect(hits).toEqual([]);
+    });
+  }
+
+  it('README and .env.example describe no free or delayed feed', () => {
+    const repo = join(__dirname, '..', '..', '..');
     const hits: string[] = [];
-    for (const f of files(root)) {
-      const text = readFileSync(f, 'utf8');
-      for (const re of BANNED) {
+    for (const f of ['README.md', '.env.example']) {
+      const text = readFileSync(join(repo, f), 'utf8');
+      for (const re of [...BANNED, /delayed feed/i, /15-minute-delayed/i]) {
         const m = text.match(re);
-        if (m) hits.push(`${f.slice(root.length + 1)}: "${m[0]}"`);
+        if (m) hits.push(`${f}: "${m[0]}"`);
       }
     }
     expect(hits).toEqual([]);

@@ -84,21 +84,21 @@ test('dashboard renders tabs, chart canvas, and panel with fake gateway callout'
   await expect(markers(page)).toHaveAttribute('data-markers', '');
 });
 
-test('free user sees the upgrade prompt and calls 15 minutes late', async ({ page }) => {
-  gw.plan = 'free';
-  await open(page, '/app?m=15m');
-  await expect(page.getByRole('tab', { name: 'BTC 15m' })).toHaveAttribute('aria-selected', 'true');
-  await expect(page.getByText('Live calls are for Pro. Free shows every call 15 minutes later.')).toBeVisible();
-  await expect(page.getByRole('link', { name: 'Go Pro for live calls' })).toHaveAttribute('href', '/pricing');
+test('a non-subscriber is refused by the gateway (4402): the subscription notice, no live data', async ({ page }) => {
+  // Signed-in non-subscribers are redirected to /pricing before /app renders (access.ts); a tab whose
+  // subscription ends while open is refused by the gateway, which is what this covers (no Supabase in e2e).
+  gw.plan = 'none';
+  await page.goto('/app?m=15m');
+  await expect(page.getByTestId('ended-panel')).toBeVisible();
+  await expect(page.getByText('Your subscription has ended')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Renew' })).toHaveAttribute('href', '/pricing');
   await expect(page.getByTestId('callout-panel')).toHaveCount(0);
+  await expect(page.getByTestId('scanning-panel')).toHaveCount(0);
   await expect(page.getByText('Alerts')).toHaveCount(0);
-
-  // A delayed call from an old window arrives with its result: a marker, never a live panel.
-  const old = windowOf('15m', Math.floor(Date.now() / 1000) - 1800);
-  gw.send({ t: 'callout', call: callFor(old, { direction: 'DOWN', grade: 'B', publishedSec: old.start + 60 }), public: true });
-  gw.send({ t: 'result', callId: old.slug, outcome: 'LOSS' });
-  await expect(markers(page)).toHaveAttribute('data-markers', 'B ❌');
-  await expect(page.getByTestId('callout-panel')).toHaveCount(0);
+  // Refused for good: the tab does not keep reconnecting.
+  const tries = gw.auths.length;
+  await page.waitForTimeout(1500);
+  expect(gw.auths.length).toBe(tries);
 });
 
 test('shows Reconnecting… when the gateway drops, then recovers with a fresh snapshot', async ({ page }) => {
@@ -164,18 +164,18 @@ test('screenshots', async ({ browser }) => {
     resultFor(windowOf('5m', w.start - 3600), 'WIN', { direction: 'DOWN' }),
   ];
   for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mobile', { width: 390, height: 844 }]] as const) {
-    for (const plan of ['pro', 'free'] as const) {
-      gw.plan = plan;
+    for (const state of ['scanning', 'call'] as const) {
+      gw.plan = 'pro';
       const ctx = await browser.newContext({ viewport, colorScheme: 'dark' });
       const page = await ctx.newPage();
       await open(page);
-      if (plan === 'pro') {
-        gw.send({ t: 'scan', kind: '5m', agree: 27, total: 31, direction: 'UP', grade: 'A+', askUp: 0.55, askDown: 0.46 });
+      gw.send({ t: 'scan', kind: '5m', agree: 27, total: 31, direction: 'UP', grade: 'A+', askUp: 0.55, askDown: 0.46 });
+      if (state === 'call') {
         gw.send({ t: 'callout', call: callFor(w, { publishedSec: Math.max(w.start + 5, Math.floor(Date.now() / 1000) - 60) }), public: true });
         await expect(page.getByTestId('callout-panel')).toBeVisible();
       }
       await page.waitForTimeout(600);
-      await page.screenshot({ path: resolve(out, `app-${plan}-${label}.png`), fullPage: true });
+      await page.screenshot({ path: resolve(out, `app-${state}-${label}.png`), fullPage: true });
       await ctx.close();
     }
   }

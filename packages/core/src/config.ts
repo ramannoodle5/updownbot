@@ -20,7 +20,6 @@ const config = {
   entryDelaySec: 10,
   entryStakeUsd: 100,
   staleFeedMs: 3000,
-  freeDelaySec: 900,
   grades: {
     'A+': { minP: 0.7, minAgree: 0.7 },
     A: { minP: 0.64, minAgree: 0.62 },

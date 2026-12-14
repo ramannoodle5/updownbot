@@ -117,6 +117,10 @@ Start in **test mode** (the toggle in the Stripe dashboard) and switch to live k
 1. **Product**: Product catalog → Add product "DexUp Pro". Add two **recurring** prices: monthly, and
    yearly (at a discount). Copy each price id (`price_…`) → `STRIPE_PRICE_PRO_MONTHLY`,
    `STRIPE_PRICE_PRO_YEARLY`.
+   **Founding offer (optional)**: add a third recurring price on the same product (the founding price,
+   kept for as long as the member stays subscribed) and copy its id → `STRIPE_PRICE_FOUNDING`. While it
+   is set, `/pricing` and the landing page show a "Founding" card; remove it to end the offer (existing
+   founding members keep their price).
 2. **API key**: Developers → API keys → Secret key → `STRIPE_SECRET_KEY`.
 3. **Webhook**: Developers → Webhooks → Add endpoint
    - URL: `https://dexup.app/api/stripe/webhook`
@@ -209,7 +213,7 @@ uncommented). You still need Supabase for sign-in. Use the same profiles on ever
    `DATABASE_URL` (transaction pooler), `PUBLIC_MODE=false`, `ADMIN_USER_IDS`,
    `NEXT_PUBLIC_SITE_URL=https://dexup.app`, `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`,
    `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_PRO_MONTHLY`, `STRIPE_PRICE_PRO_YEARLY`,
-   `NEXT_PUBLIC_LIVE_URL=wss://live.dexup.app/live`, `NEXT_PUBLIC_VAPID_PUBLIC_KEY`.
+   `STRIPE_PRICE_FOUNDING` (optional, the founding offer), `NEXT_PUBLIC_LIVE_URL=wss://live.dexup.app/live`, `NEXT_PUBLIC_VAPID_PUBLIC_KEY`.
    `NEXT_PUBLIC_*` values are baked in when the site builds, so **redeploy** after changing any of them.
 4. Deploy, then Settings → Domains → add `dexup.app` and `www.dexup.app`, and create the DNS records
    Vercel shows you.

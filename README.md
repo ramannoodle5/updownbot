@@ -8,8 +8,8 @@ and sells live access through a subscription website.
   when the price on Polymarket still leaves an edge ("worth it up to"). Calls are held to
   settlement, never changed or withdrawn, and the record is append-only, with a daily hash
   published to GitHub.
-- The **website** shows the live chart and callouts to Pro subscribers, a 15-minute-delayed feed to
-  free users, and the full public track record at `/results`.
+- The **website** shows the live chart and callouts to Pro subscribers (DexUp is paid only: there
+  is no unpaid tier), and the full public track record at `/results` to everyone.
 - Until the launch gate passes, everything runs in private **paper mode** (`PUBLIC_MODE=false`).
 
 Not financial advice. Prediction markets are risky. Past results don't guarantee future results.

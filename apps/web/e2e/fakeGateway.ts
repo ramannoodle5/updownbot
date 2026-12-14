@@ -52,7 +52,8 @@ export function resultFor(window: MarketWindow, outcome: ResultSummary['outcome'
 
 /** A tiny stand-in for the engine's `/live` gateway: auth → plan → snapshot, then whatever the test sends. */
 export class FakeGateway {
-  plan: 'free' | 'pro' = 'pro';
+  /** 'none': no active subscription, refused like the real gateway ({t:'plan', plan:'none'}, then 4402). */
+  plan: 'pro' | 'none' = 'pro';
   results: ResultSummary[] = [];
   /** Calls the snapshot carries (current or recently ended, with events already sent). */
   calls: ActiveCall[] = [];
@@ -69,6 +70,10 @@ export class FakeGateway {
         const msg = JSON.parse(data.toString()) as { op?: string; token?: unknown };
         if (msg.op !== 'auth') return ws.close(4400, 'auth first');
         this.auths.push(msg);
+        if (this.plan === 'none') {
+          ws.send(JSON.stringify({ t: 'plan', plan: 'none' }));
+          return ws.close(4402, 'subscription required');
+        }
         this.socks.add(ws);
         ws.send(JSON.stringify({ t: 'plan', plan: this.plan } satisfies ServerMessage));
         ws.send(JSON.stringify(this.snapshot()));
