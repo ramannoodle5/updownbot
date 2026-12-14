@@ -4,3 +4,7 @@ export { default as config } from './config';
 export type { Config, GradeRule } from './config';
 export { BarAggregator, resample, twap60 } from './bars';
 export * as ta from './ta';
+export { buildContext } from './indicators/context';
+export type { Group, BookSnapshot, DerivSnapshot, FeatureContext } from './indicators/context';
+export { INDICATORS } from './indicators/registry';
+export type { Indicator } from './indicators/registry';
