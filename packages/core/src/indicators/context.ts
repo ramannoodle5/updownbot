@@ -19,7 +19,7 @@ export interface DerivSnapshot {
 
 /**
  * Everything an indicator may read. Bars are newest last; 1s bars are closed bars
- * up to nowSec - 1 (expected ≥ 900), so the last 15s/1m bar may be partial (expected ≥ 300 1m bars).
+ * up to nowSec - 1 (later bars are dropped by buildContext; expected ≥ 900), so the last 15s/1m bar may be partial (expected ≥ 300 1m bars).
  */
 export interface FeatureContext {
   nowSec: number;
@@ -40,9 +40,13 @@ export function buildContext(args: {
   book: BookSnapshot | null;
   deriv: DerivSnapshot | null;
 }): FeatureContext {
+  // No lookahead: only bars that closed before nowSec may be seen.
+  const n = args.bars1s.length;
+  const bars1s = n && args.bars1s[n - 1]!.t >= args.nowSec ? args.bars1s.filter((b) => b.t < args.nowSec) : args.bars1s;
   return {
     ...args,
-    bars15s: resample(args.bars1s, 15),
-    bars1m: resample(args.bars1s, 60),
+    bars1s,
+    bars15s: resample(bars1s, 15),
+    bars1m: resample(bars1s, 60),
   };
 }

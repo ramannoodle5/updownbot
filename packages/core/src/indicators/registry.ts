@@ -26,7 +26,8 @@ export interface Indicator {
  * - CVD 30s/1m/3m: block delta / RMS of the non-overlapping block deltas over the last 15 min.
  * - takerRatio: (buyShare − 0.5) / 0.1 over 60s.
  * - deltaZ: t-stat of the 60s delta against zero flow, Σδ / (σ_1s·√60) with σ over 15 min; scale 2.
- * - whaleImb, venueAgree, bookImb: already ratios in [-1, 1], used as is.
+ * - whaleImb, bookImb: already ratios in [-1, 1], used as is.
+ * - venueAgree: sign(overall 60s δ) × (2f − 1), f = share of active venues whose 60s δ has that sign.
  * - futSpotDiv: (fut δ − spot δ) / total 60s volume; scale 0.1.
  * - volSpike: last 15s delta / mean 15s volume of the previous 20 blocks; scale 0.5.
  * - obvSlope: 60-bar OBV slope / mean 1s volume; scale 0.3.
@@ -79,7 +80,7 @@ function deltaZ(bars1s: Bar[]): number {
   if (bars1s.length < 60) return 0;
   const sd = stdev(tail(bars1s, REF_1S).map(delta));
   const d60 = sum(tail(bars1s, 60), delta);
-  if (sd === 0) return Math.sign(d60); // perfectly steady flow: the sign is certain
+  if (sd === 0) return 0; // degenerate (e.g. no flow at all): no information
   return squash(d60 / (sd * Math.sqrt(60)), 2);
 }
 
@@ -95,8 +96,11 @@ function venueAgree(bars1s: Bar[]): number {
   if (sum(w, volume) === 0) return 0;
   const overall = Math.sign(sum(w, delta));
   if (overall === 0) return 0;
-  const agree = VENUES.filter((v) => Math.sign(sum(w, (x) => x.venueDelta[v])) === overall).length;
-  return (overall * agree) / VENUES.length;
+  // Bars carry no per-venue volume; a venue counts as active if it had any nonzero delta in the window.
+  const active = VENUES.filter((v) => sum(w, (x) => Math.abs(x.venueDelta[v])) > 0);
+  if (!active.length) return 0;
+  const f = active.filter((v) => Math.sign(sum(w, (x) => x.venueDelta[v])) === overall).length / active.length;
+  return overall * (2 * f - 1);
 }
 
 function futSpotDiv(bars1s: Bar[]): number {
