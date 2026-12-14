@@ -75,3 +75,21 @@ range that overlaps the model's `trainFrom..trainTo` unless `--allow-in-sample` 
 then labels every output line IN-SAMPLE. Both take
 `--from/--to` or `--hours N` (the last N hours of the downloaded data). Polymarket responses for
 settled markets are cached under `data/cache/polymarket/`.
+
+## 5. Per-market thresholds (`tune`)
+
+```sh
+npm run -w @dexup/backtest tune -- --calib-from 2026-12-03 --valid-from 2026-12-07 --test-from 2026-12-10 --to 2026-12-13
+```
+
+Chooses each market's grade cutoffs (`config.gradesByKind`) and minimum edge (`config.minEdgeByKind`)
+without touching the committed models. It trains a tuning model on the days before `--calib-from`,
+calibrates it on `--calib-from..--valid-from`, prices every window of the validation and test days as
+`edge-sim` does, then grid-searches the B cutoff (win chance and agreement) and minEdge on the
+validation days only: best pessimistic ROI (smoothed over neighbouring grid cells), subject to at least
+30 calls a week, a B-or-better win rate of at least 60%, and each grade's validation win rate inside its
+band. A and A+ are then set as close to the shared cutoffs as the bands allow. The test days are only
+reported (before vs after, with confidence intervals). Writes `reports/tune-{date}.md` and `.json`,
+which also hold a distZ horizon check (does the √(time left) scaling fit early and late in a window).
+Options: `--kind 5m|15m` (default both), `--step 5`, `--workers N`. Polymarket keeps about 7 days of
+1-minute prices, so the validation and test days must be recent.

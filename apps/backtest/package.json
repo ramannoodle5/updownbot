@@ -8,7 +8,8 @@
     "bars": "tsx src/main.ts bars",
     "train": "tsx src/main.ts train",
     "verify-labels": "tsx src/main.ts verify-labels",
-    "edge-sim": "tsx src/main.ts edge-sim"
+    "edge-sim": "tsx src/main.ts edge-sim",
+    "tune": "tsx src/main.ts tune"
   },
   "dependencies": {
     "@dexup/core": "*",

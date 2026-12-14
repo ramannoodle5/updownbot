@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import type { Bar, MarketKind } from '@dexup/core';
@@ -11,7 +11,11 @@ import { edgeSim, formatEdgeSim } from './edgeSim';
 import { PATHS } from './paths';
 import { DEFAULT_TRAIN } from './train';
 import { formatVerify, verifyLabels } from './verifyLabels';
-import { type FoldUnit, overlapsTraining, walkForward } from './walkForward';
+import {
+  type Metrics, NEAR_TIE_ROI, RESULT_HEADER, SHOWN, type Thresholds, type TuneWindow, distZByTimeLeft, fmtTable, metrics, prepareWindows,
+  resultRows, sharedDefaults, simulate, tune,
+} from './tune';
+import { type FoldUnit, overlapsTraining, subset, trainAndCalibrate, walkForward } from './walkForward';
 
 type Args = Record<string, string | true>;
 
@@ -163,7 +167,91 @@ async function cmdEdgeSim(args: Args): Promise<void> {
   }
 }
 
+/**
+ * Per-market thresholds, out of sample. A tuning model is trained on the days before --calib-from
+ * and calibrated on [--calib-from, --valid-from); thresholds are chosen on [--valid-from,
+ * --test-from) and only reported on the days from --test-from on (never used to choose).
+ */
+async function cmdTune(args: Args): Promise<void> {
+  const kinds: MarketKind[] = str(args, 'kind', 'both') === 'both' ? ['5m', '15m'] : [kindOf(args)];
+  const all = availableDates(PATHS.bars);
+  const calibFrom = str(args, 'calib-from');
+  const validFrom = str(args, 'valid-from');
+  const testFrom = str(args, 'test-from');
+  const to = str(args, 'to', all.at(-1));
+  const split = {
+    train: all.filter((d) => d < calibFrom),
+    calib: all.filter((d) => d >= calibFrom && d < validFrom),
+    valid: all.filter((d) => d >= validFrom && d < testFrom),
+    test: all.filter((d) => d >= testFrom && d <= to),
+  };
+  for (const [k, v] of Object.entries(split)) if (!v.length) throw new Error(`no ${k} days`);
+  const step = num(args, 'step', 5);
+  const runDate = new Date().toISOString().slice(0, 10);
+  const md: string[] = [
+    `# Per-market thresholds (tune, ${runDate})`, '',
+    `> Backtest ROI is an estimate, not a customer number. Real ROI comes from paper-mode fills.`, '',
+    `Command: \`npm run -w @dexup/backtest tune -- --calib-from ${calibFrom} --valid-from ${validFrom} --test-from ${testFrom} --to ${to}\``, '',
+    `- Tuning model: trained on ${split.train[0]}..${split.train.at(-1)}, isotonic calibration on ${split.calib[0]}..${split.calib.at(-1)}.`,
+    `- Validation (thresholds chosen here): ${split.valid[0]}..${split.valid.at(-1)}. Test (reported only): ${split.test[0]}..${split.test.at(-1)}.`,
+    '- Edge sim as `edge-sim`: ask = Polymarket 1-minute price + 0.01, entry 10 s after publish; ROI per $1 per call, pessimistic = the bucket containing the entry moment.',
+    `- Choice: maximise the validation pessimistic ROI of the (B cutoff, minEdge) cell, smoothed over its grid neighbours, subject to ≥ 30 calls/week, B-or-better win rate ≥ 60%, and each grade's validation win rate inside its band (A+ ≥ 70%, A 64–70%, B 58–64%; each grade ≥ 10 calls). Cells within ${(NEAR_TIE_ROI * 100).toFixed(1)} points of the best smoothed ROI count as a tie and the one closest to the shared B cutoff and minEdge wins. A/A+ are then as close to the shared cutoffs as the bands allow (and win rates must rank A+ ≥ A ≥ B).`,
+    '',
+  ];
+  const json: Record<string, unknown> = { runDate, split, kinds: {} };
+  for (const kind of kinds) {
+    const t0 = Date.now();
+    const ds = await loadDataset(kind, [...split.train, ...split.calib, ...split.valid, ...split.test], step, {
+      barsDir: PATHS.bars, cacheDir: PATHS.cache, workers: workersOf(args),
+    });
+    const spec = trainAndCalibrate(kind, subset(ds, split.train), subset(ds, split.calib), DEFAULT_TRAIN, `${kind}-tune-${calibFrom}`);
+    const deps = pmDeps();
+    const valid = await prepareWindows(kind, subset(ds, split.valid), spec, deps);
+    const test = await prepareWindows(kind, subset(ds, split.test), spec, deps);
+    const res = tune(kind, valid.windows);
+    const before = sharedDefaults();
+    const days = (w: TuneWindow[]) => new Set(w.map((x) => x.day)).size;
+    const line = (label: string, w: TuneWindow[], th: Thresholds) => {
+      const r = simulate(w, th);
+      return { label, m: metrics(r.calls, days(w)), calls: r.calls, noEntry: r.noEntry };
+    };
+    const runs = [
+      line('validation, before (shared)', valid.windows, before), line('validation, after', valid.windows, res.chosen),
+      line('test, before (shared)', test.windows, before), line('test, after', test.windows, res.chosen),
+    ];
+    const fmtM = (m: Metrics) => `${m.n} calls (${m.perWeek.toFixed(0)}/week), win ${m.decided ? `${(m.win * 100).toFixed(1)}%` : '–'}, ROI pess ${(m.roiPess * 100).toFixed(1)}%`;
+    console.log(`${kind}: ${valid.windows.length} validation windows (${valid.skipped} skipped), ${test.windows.length} test windows (${test.skipped} skipped); band mode ${res.bandMode}`);
+    console.log(`  chosen: ${fmtTable(res.chosen.grades)}; minEdge ${res.chosen.minEdge}`);
+    for (const r of runs) console.log(`  ${r.label.padEnd(28)} ${fmtM(r.m)}`);
+    md.push(`## ${kind}`, '',
+      `${valid.windows.length} validation windows over ${days(valid.windows)} days (${valid.skipped} skipped: not listed, unresolved or no price history); ${test.windows.length} test windows over ${days(test.windows)} days (${test.skipped} skipped).`, '',
+      `- Before (shared): ${fmtTable(before.grades)}; minEdge ${before.minEdge}.`,
+      `- After (${kind}): ${fmtTable(res.chosen.grades)}; minEdge ${res.chosen.minEdge}. Band check: **${res.bandMode}**${res.bandMode === 'strict' ? ' (every grade inside its band on validation)' : res.bandMode === 'lower' ? ' (no cell put every grade inside its band; band floors and grade order held)' : ' (nothing feasible: shared defaults kept)'}.`,
+      res.candidate ? `- Chosen cell: validation ROI pess ${(res.candidate.m.roiPess * 100).toFixed(1)}% (smoothed ${(res.candidate.smoothRoi * 100).toFixed(1)}%), ${res.candidate.m.n} calls, win ${(res.candidate.m.win * 100).toFixed(1)}%.` : '',
+      '', '| Run | Summary |', '|---|---|', ...runs.map((r) => `| ${r.label} | ${fmtM(r.m)}; ${r.noEntry} without an entry price |`), '');
+    for (const r of runs) md.push(`### ${kind} ${r.label}`, '', ...RESULT_HEADER, ...resultRows(r.calls), '');
+    md.push(`### ${kind}: top validation cells (B cutoff, minEdge)`, '', '| B minP | B agree | minEdge | Calls | Win | ROI pess | Smoothed |', '|---|---|---|---|---|---|---|',
+      ...res.ranked.map((c) => `| ${c.bMinP.toFixed(2)} | ${c.bAgree} | ${c.minEdge.toFixed(2)} | ${c.m.n} | ${(c.m.win * 100).toFixed(1)}% | ${(c.m.roiPess * 100).toFixed(1)}% | ${(c.smoothRoi * 100).toFixed(1)}% |`), '');
+    const dz = distZByTimeLeft(subset(ds, split.train));
+    md.push(`### ${kind}: distZ horizon check (training days)`, '', 'One-feature logistic slope of the label on distZ per third of the time left; equal slopes mean the √(time left) scaling fits. Sign accuracy = how often sign(distZ) is the outcome.', '',
+      '| Time left | Samples | Slope | Sign accuracy |', '|---|---|---|---|', ...dz.map((r) => `| ${r.label} | ${r.n} | ${r.slope.toFixed(3)} | ${(r.acc * 100).toFixed(1)}% |`), '');
+    (json.kinds as Record<string, unknown>)[kind] = {
+      chosen: res.chosen, bandMode: res.bandMode, before,
+      runs: runs.map((r) => ({ label: r.label, ...r.m, noEntry: r.noEntry })),
+      bandsValid: Object.fromEntries(SHOWN.map((s) => [s, res.bandsValid[s]])), distZ: dz,
+      model: { version: spec.version, train: [split.train[0], split.train.at(-1)], calib: [split.calib[0], split.calib.at(-1)] },
+    };
+    console.log(`  ${kind} done in ${((Date.now() - t0) / 1000).toFixed(0)} s`);
+  }
+  mkdirSync(PATHS.reports, { recursive: true });
+  const base = join(PATHS.reports, `tune-${runDate}`);
+  writeFileSync(`${base}.md`, md.join('\n'));
+  writeFileSync(`${base}.json`, `${JSON.stringify(json, null, 2)}\n`);
+  console.log(`report ${base}.md\njson   ${base}.json`);
+}
+
 const COMMANDS: Record<string, (args: Args) => Promise<void>> = {
+  tune: cmdTune,
   download: cmdDownload,
   bars: cmdBars,
   train: cmdTrain,
