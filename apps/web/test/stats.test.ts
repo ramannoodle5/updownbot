@@ -58,6 +58,14 @@ describe('summarize', () => {
 
   it('empty buckets are zeros, not NaN', () => {
     const s = summarize([], NOW);
-    expect(s.byGrade['A+']).toEqual({ n: 0, wins: 0, winRate: 0, roiPct: 0 });
+    expect(s.byGrade['A+']).toEqual({ n: 0, wins: 0, winRate: 0, roiPct: 0, missingPnl: 0 });
+  });
+
+  it('ROI uses only calls with a 10 s fill (pnl not null); win rate still uses every WIN/LOSS', () => {
+    const s = summarize([row({ pnlUsd: 80 }), row({ pnlUsd: null }), row({ outcome: 'LOSS', pnlUsd: -100 })], NOW);
+    expect(s.byGrade.A).toEqual({ n: 3, wins: 2, winRate: 66.7, roiPct: -10, missingPnl: 1 });
+    expect(s.all.missingPnl).toBe(1);
+    const none = summarize([row({ pnlUsd: null })], NOW);
+    expect(none.all).toEqual({ n: 1, wins: 1, winRate: 100, roiPct: 0, missingPnl: 1 });
   });
 });

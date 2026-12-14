@@ -19,7 +19,7 @@ export function RecentCalls({ calls }: { calls: PublicCall[] }) {
               href={`/results/${c.id}`}
               className={cn(
                 'inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium tabular-nums transition-colors',
-                win && 'border-accent/40 bg-accent/10 text-accent-bright hover:bg-accent/20',
+                win && 'border-accent/35 bg-transparent text-accent-bright hover:bg-surface-2',
                 loss && 'border-down/40 bg-down/10 text-down hover:bg-down/20',
                 !win && !loss && 'border-border bg-surface-2 text-muted',
               )}

@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { calibration, holdVsScalp } from '../src/lib/admin';
+import { calibration, engineStatus, holdVsScalp, parseHeartbeat } from '../src/lib/admin';
 import { gateStatus, wilson, type GateRow } from '../src/lib/gate';
 import { engineState, hiddenSignals, scalpResults } from '../src/lib/db/schema';
 import { callRow, insertCalls } from './helpers/calls';
@@ -60,6 +60,56 @@ describe('gateStatus', () => {
   });
 });
 
+describe('gateStatus and missing fills', () => {
+  it('ROI only over calls with pnl; win rate over all WIN/LOSS; counts the missing fills', () => {
+    const g = gateStatus([
+      { grade: 'B', outcome: 'WIN', pnlUsd: 50 },
+      { grade: 'B', outcome: 'WIN', pnlUsd: null },
+      { grade: 'B', outcome: 'LOSS', pnlUsd: -100 },
+      { grade: 'B', outcome: 'LOSS', pnlUsd: null },
+    ]);
+    expect(g.B).toMatchObject({ n: 4, winRate: 0.5, missingFill: 2 });
+    expect(g.B.roiPct).toBeCloseTo(-25, 6); // (50 − 100) / 200
+    expect(g.A.missingFill).toBe(0);
+  });
+});
+
+describe('engine status (feed_health + engine_heartbeat)', () => {
+  const NOW = 1_800_000_000_000;
+  it('parseHeartbeat accepts only the engine contract', () => {
+    expect(parseHeartbeat({ at: NOW, healthy: true, publicMode: false })).toEqual({ at: NOW, healthy: true, publicMode: false });
+    expect(parseHeartbeat({ at: NOW, healthy: true })).toEqual({ at: NOW, healthy: true, publicMode: null });
+    expect(parseHeartbeat({ at: 'x', healthy: true })).toBeNull();
+    expect(parseHeartbeat(null)).toBeNull();
+  });
+
+  it('a venue is stale after staleFeedMs + 5 s; offline after 15 s without a heartbeat', () => {
+    const st = engineStatus(
+      { a: NOW - 7_999, b: NOW - 8_001, c: null },
+      { at: NOW - 14_000, healthy: false, publicMode: true },
+      NOW,
+      false,
+    );
+    expect(st.venues).toEqual([
+      { venue: 'a', lastMs: NOW - 7_999, ageMs: 7_999, stale: false },
+      { venue: 'b', lastMs: NOW - 8_001, ageMs: 8_001, stale: true },
+      { venue: 'c', lastMs: null, ageMs: null, stale: true },
+    ]);
+    expect(st).toMatchObject({ online: true, healthy: false, publicMode: true, publicModeSource: 'engine' });
+    const off = engineStatus({}, { at: NOW - 15_001, healthy: true, publicMode: false }, NOW, true);
+    expect(off.online).toBe(false);
+  });
+
+  it('without a heartbeat: offline, health unknown, PUBLIC_MODE from the web env (labelled)', () => {
+    expect(engineStatus({}, null, NOW, true)).toMatchObject({
+      online: false, healthy: null, heartbeatAt: null, publicMode: true, publicModeSource: 'web env',
+    });
+    expect(engineStatus({}, { at: NOW, healthy: true, publicMode: null }, NOW, false)).toMatchObject({
+      publicMode: false, publicModeSource: 'web env',
+    });
+  });
+});
+
 describe('calibration', () => {
   it('buckets p by decile and compares with what happened', () => {
     const t = calibration([
@@ -80,6 +130,7 @@ describe('holdVsScalp', () => {
         { id: 'a', grade: 'A', kind: '5m', outcome: 'WIN', pnlUsd: 80 },
         { id: 'b', grade: 'A', kind: '5m', outcome: 'LOSS', pnlUsd: -100 },
         { id: 'c', grade: 'B', kind: '15m', outcome: null, pnlUsd: null },
+        { id: 'd', grade: 'A', kind: '5m', outcome: 'WIN', pnlUsd: null },
       ],
       [
         { calloutId: 'a', ruleId: '5m-a', pnlUsd: 20 },
@@ -88,7 +139,7 @@ describe('holdVsScalp', () => {
       ],
     );
     expect(t).toEqual([
-      { grade: 'A', kind: '5m', n: 2, holdPnl: -20, rules: { '5m-a': { n: 2, pnl: 5 }, '5m-b': { n: 1, pnl: -20 } } },
+      { grade: 'A', kind: '5m', n: 2, holdPnl: -20, missingFill: 1, rules: { '5m-a': { n: 2, pnl: 5 }, '5m-b': { n: 1, pnl: -20 } } },
     ]);
   });
 });
@@ -111,6 +162,17 @@ describe('admin API auth', () => {
     const { POST } = await import('../src/app/api/admin/killswitch/route');
     const res = await POST(new Request('http://x/api/admin/killswitch', { method: 'POST', body: JSON.stringify({ on: true }) }));
     expect(res.status).toBe(403);
+  });
+
+  it('killswitch POST refuses cross-site requests and non-JSON bodies', async () => {
+    vi.doMock('../src/lib/auth', () => ({ getSessionPlan: async () => ({ userId: 'admin', plan: 'pro', isAdmin: true }) }));
+    vi.doMock('../src/lib/db/client', () => ({ getDb: () => { throw new Error('must not touch the db'); } }));
+    const { POST } = await import('../src/app/api/admin/killswitch/route');
+    const req = (headers: Record<string, string>) =>
+      new Request('http://x/api/admin/killswitch', { method: 'POST', body: JSON.stringify({ on: true }), headers });
+    expect((await POST(req({ origin: 'https://evil.test', 'content-type': 'application/json' }))).status).toBe(403);
+    expect((await POST(req({ 'content-type': 'application/json' }))).status).toBe(403);
+    expect((await POST(req({ origin: 'http://x', 'content-type': 'text/plain' }))).status).toBe(415);
   });
 
   it('signed-out visitors get 403 too', async () => {
@@ -142,7 +204,9 @@ describe.skipIf(!process.env.DATABASE_URL)('admin API (db)', () => {
   it('kill switch toggles engine_state.kill_switch', async () => {
     const { GET, POST } = await import('../src/app/api/admin/killswitch/route');
     expect(await (await GET(new Request('http://x'))).json()).toEqual({ on: false });
-    const post = (body: unknown) => POST(new Request('http://x', { method: 'POST', body: JSON.stringify(body) }));
+    const post = (body: unknown) => POST(new Request('http://x', {
+      method: 'POST', body: JSON.stringify(body), headers: { origin: 'http://x', 'content-type': 'application/json' },
+    }));
     expect((await post({ on: 'yes' })).status).toBe(400);
     expect(await (await post({ on: true })).json()).toEqual({ on: true });
     const row = await ctx.db.select().from(engineState);
@@ -153,9 +217,10 @@ describe.skipIf(!process.env.DATABASE_URL)('admin API (db)', () => {
   it('gate counts paper calls; scalps and hidden are admin-only data', async () => {
     const gate = await (await (await import('../src/app/api/admin/gate/route')).GET(new Request('http://x'))).json();
     expect(gate.grades.A.n).toBe(2);
-    expect(gate.publicMode).toBe(false);
+    expect(gate.engine).toMatchObject({ online: false, publicMode: false, publicModeSource: 'web env' });
+    expect(gate.missingFill).toBe(0);
     const scalps = await (await (await import('../src/app/api/admin/scalps/route')).GET(new Request('http://x'))).json();
-    expect(scalps.rows).toEqual([{ grade: 'A', kind: '5m', n: 2, holdPnl: -18.18, rules: { '5m-a': { n: 1, pnl: -30 } } }]);
+    expect(scalps.rows).toEqual([{ grade: 'A', kind: '5m', n: 2, holdPnl: -18.18, missingFill: 0, rules: { '5m-a': { n: 1, pnl: -30 } } }]);
     const hidden = await (await (await import('../src/app/api/admin/hidden/route')).GET(new Request('http://x'))).json();
     expect(hidden.rows).toHaveLength(1);
     expect(hidden.rows[0]).toMatchObject({ grade: 'C', reason: 'grade below B' });

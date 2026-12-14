@@ -34,8 +34,11 @@ function CheckoutButton({ priceKey, label, primary }: { priceKey: 'pro_monthly' 
   );
 }
 
-/** Free vs Pro. With `teaser`, Pro links to /pricing instead of showing checkout buttons. */
-export function PlanCards({ prices, teaser }: { prices: PlanPrices; teaser?: boolean }) {
+/**
+ * Free vs Pro. With `teaser`, Pro links to /pricing instead of showing checkout buttons.
+ * A Pro user gets "Manage subscription" (billing portal) instead of a second checkout.
+ */
+export function PlanCards({ prices, teaser, plan }: { prices: PlanPrices; teaser?: boolean; plan?: 'free' | 'pro' }) {
   const m = prices.pro_monthly;
   const y = prices.pro_yearly;
   const saving = yearlySavingPct(m, y);
@@ -80,6 +83,13 @@ export function PlanCards({ prices, teaser }: { prices: PlanPrices; teaser?: boo
         <div className="mt-8 flex flex-col gap-3">
           {teaser ? (
             <Button href="/pricing" size="lg" className="w-full">See Pro plans</Button>
+          ) : plan === 'pro' ? (
+            <>
+              <p className="text-sm font-medium text-accent-bright">You are on Pro.</p>
+              <form action="/api/portal" method="post" className="w-full">
+                <button type="submit" className={buttonClass('secondary', 'lg', 'w-full')}>Manage subscription</button>
+              </form>
+            </>
           ) : (
             <>
               <CheckoutButton priceKey="pro_monthly" label="Go Pro monthly" primary />

@@ -18,8 +18,10 @@ export interface Bucket {
   wins: number;
   /** Percent, one decimal (2/3 → 66.7). */
   winRate: number;
-  /** Return on the $100 stakes, percent, one decimal. */
+  /** Return on the $100 stakes, percent, one decimal: only calls with a 10 s fill (pnl not null). */
   roiPct: number;
+  /** Settled calls with no 10 s fill (pnl null): in the win rate, left out of ROI. */
+  missingPnl: number;
 }
 
 export interface Summary {
@@ -44,25 +46,31 @@ class Acc {
   n = 0;
   wins = 0;
   pnl = 0;
+  pnlN = 0;
   add(r: StatRow) {
     this.n += 1;
     if (r.outcome === 'WIN') this.wins += 1;
-    this.pnl += r.pnlUsd ?? 0;
+    if (r.pnlUsd !== null && Number.isFinite(r.pnlUsd)) {
+      this.pnl += r.pnlUsd;
+      this.pnlN += 1;
+    }
   }
   done(): Bucket {
-    if (this.n === 0) return { n: 0, wins: 0, winRate: 0, roiPct: 0 };
+    if (this.n === 0) return { n: 0, wins: 0, winRate: 0, roiPct: 0, missingPnl: 0 };
     return {
       n: this.n,
       wins: this.wins,
       winRate: round1((this.wins / this.n) * 100),
-      roiPct: round1((this.pnl / (this.n * config.entryStakeUsd)) * 100),
+      roiPct: this.pnlN ? round1((this.pnl / (this.pnlN * config.entryStakeUsd)) * 100) : 0,
+      missingPnl: this.n - this.pnlN,
     };
   }
 }
 
 /**
  * Track-record stats over public, settled (WIN/LOSS, never VOID or pending) calls of a shown grade,
- * published at least `freeDelaySec` ago. ROI uses `pnl_usd` on $100 stakes.
+ * published at least `freeDelaySec` ago. Win rate uses every WIN/LOSS; ROI uses `pnl_usd` on $100 stakes,
+ * only for calls that got a 10 s fill (the engine leaves pnl_usd null otherwise).
  */
 export function summarize(rows: readonly StatRow[], now = new Date()): Summary {
   const cutoff = publicCutoff(now).getTime();

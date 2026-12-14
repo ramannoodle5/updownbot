@@ -1,21 +1,23 @@
 @import "tailwindcss";
 
 /*
- * DexUp theme. Values come from the plan's Global Constraints (spec §6.3).
+ * DexUp theme: true black with violet highlights (~85–90% black/neutral, 10–15% violet).
+ * Violet is reserved for highlights: primary buttons, links, grades, active states, chart accents, eyebrows
+ * and the glow on key live elements. Surfaces and text are neutral. Token names are a shared contract.
  * Tailwind utilities: bg-bg, bg-surface, bg-surface-2, border-border, bg-accent,
  * text-accent-bright, text-down, text-text, text-muted, …
  */
 @theme {
-  --color-bg: #0b0712;
-  --color-surface: #140c22;
-  --color-surface-2: #1d1230;
-  --color-border: #2a1c45;
+  --color-bg: #000000;
+  --color-surface: #0c0b10;
+  --color-surface-2: #131218;
+  --color-border: rgb(255 255 255 / 0.08);
   --color-accent: #8b5cf6;
   --color-accent-bright: #a78bfa;
   --color-up: #8b5cf6;
   --color-down: #f43f5e;
-  --color-text: #ede9fe;
-  --color-muted: #a194c7;
+  --color-text: #f5f5f7;
+  --color-muted: #9b9ba4;
 
   --font-sans: var(--font-inter), ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -30,9 +32,9 @@ html {
 }
 
 body {
+  /* Only a very faint violet vignette at the top; the page itself is black. */
   background:
-    radial-gradient(1200px 600px at 70% -10%, rgb(139 92 246 / 0.14), transparent 60%),
-    radial-gradient(900px 500px at -10% 10%, rgb(139 92 246 / 0.06), transparent 60%),
+    radial-gradient(1100px 420px at 70% -12%, rgb(139 92 246 / 0.05), transparent 65%),
     var(--color-bg);
   background-repeat: no-repeat;
   color: var(--color-text);
@@ -56,12 +58,12 @@ body {
 
 @utility glow-soft {
   box-shadow:
-    0 0 0 1px rgb(167 139 250 / 0.35),
-    0 10px 50px -12px rgb(139 92 246 / 0.45);
+    0 0 0 1px rgb(167 139 250 / 0.28),
+    0 10px 40px -16px rgb(139 92 246 / 0.32);
 }
 
 @utility text-gradient {
-  background-image: linear-gradient(100deg, #ede9fe 10%, #c4b5fd 45%, #a78bfa 80%);
+  background-image: linear-gradient(100deg, #c4b5fd 0%, #a78bfa 70%);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
@@ -69,8 +71,8 @@ body {
 
 @utility bg-grid {
   background-image:
-    linear-gradient(rgb(42 28 69 / 0.55) 1px, transparent 1px),
-    linear-gradient(90deg, rgb(42 28 69 / 0.55) 1px, transparent 1px);
+    linear-gradient(rgb(255 255 255 / 0.03) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(255 255 255 / 0.03) 1px, transparent 1px);
   background-size: 48px 48px;
 }
 

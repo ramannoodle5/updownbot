@@ -16,8 +16,11 @@ function evt(type: string, object: object) {
 }
 
 const PERIOD_END = 1_802_592_000; // 2027-02-14T00:00:00Z
+const U1 = '00000000-0000-4000-8000-0000000000a1';
+const U5 = '00000000-0000-4000-8000-0000000000a5';
+const U9 = '00000000-0000-4000-8000-0000000000a9';
 
-function subscription(status: string, userId = 'u-1') {
+function subscription(status: string, userId = U1) {
   return {
     id: 'sub_1',
     object: 'subscription',
@@ -26,6 +29,11 @@ function subscription(status: string, userId = 'u-1') {
     metadata: { userId },
     items: { object: 'list', data: [{ id: 'si_1', current_period_end: PERIOD_END }] },
   };
+}
+
+/** Stripe's current view of sub_1 (what a re-retrieve returns). */
+function currentSub(status: string, userId = U1) {
+  return vi.spyOn(stripe.subscriptions, 'retrieve').mockResolvedValue(subscription(status, userId) as never);
 }
 
 function provider(overrides: Partial<StripeDeps> = {}) {
@@ -43,38 +51,91 @@ afterEach(() => vi.restoreAllMocks());
 
 describe('stripe provider webhooks', () => {
   it('subscription.deleted webhook → plan free', async () => {
+    const retrieve = currentSub('canceled');
     const { payload, signature } = signed(evt('customer.subscription.deleted', subscription('canceled')));
     await expect(provider().handleWebhook(payload, signature)).resolves.toEqual({
-      userId: 'u-1', plan: 'free', until: null, customerId: 'cus_1',
+      userId: U1, plan: 'free', until: null, customerId: 'cus_1',
     });
+    expect(retrieve).toHaveBeenCalledWith('sub_1');
   });
 
   it('checkout.session.completed → plan pro with until', async () => {
-    const retrieve = vi.spyOn(stripe.subscriptions, 'retrieve').mockResolvedValue(subscription('active') as never);
+    const retrieve = currentSub('active', U9);
     const session = {
-      id: 'cs_1', object: 'checkout.session', mode: 'subscription', client_reference_id: 'u-9',
-      customer: 'cus_9', subscription: 'sub_1', metadata: { userId: 'u-9' },
+      id: 'cs_1', object: 'checkout.session', mode: 'subscription', client_reference_id: U9, payment_status: 'paid',
+      customer: 'cus_9', subscription: 'sub_1', metadata: { userId: U9 },
     };
     const { payload, signature } = signed(evt('checkout.session.completed', session));
     const r = await provider().handleWebhook(payload, signature);
     expect(retrieve).toHaveBeenCalledWith('sub_1');
-    expect(r).toEqual({ userId: 'u-9', plan: 'pro', until: new Date(PERIOD_END * 1000), customerId: 'cus_9' });
+    expect(r).toEqual({ userId: U9, plan: 'pro', until: new Date(PERIOD_END * 1000), customerId: 'cus_1' });
+  });
+
+  it('checkout.session.completed with payment_status unpaid never grants pro', async () => {
+    const retrieve = currentSub('active', U9);
+    const session = {
+      id: 'cs_2', object: 'checkout.session', mode: 'subscription', client_reference_id: U9, payment_status: 'unpaid',
+      customer: 'cus_9', subscription: 'sub_1', metadata: { userId: U9 },
+    };
+    const { payload, signature } = signed(evt('checkout.session.completed', session));
+    expect(await provider().handleWebhook(payload, signature)).toBeNull();
+    expect(retrieve).not.toHaveBeenCalled();
+  });
+
+  it('checkout.session.completed maps the subscription CURRENT status (incomplete → free)', async () => {
+    currentSub('incomplete', U9);
+    const session = {
+      id: 'cs_3', object: 'checkout.session', mode: 'subscription', client_reference_id: U9, payment_status: 'paid',
+      customer: 'cus_9', subscription: 'sub_1', metadata: { userId: U9 },
+    };
+    const { payload, signature } = signed(evt('checkout.session.completed', session));
+    expect(await provider().handleWebhook(payload, signature)).toMatchObject({ userId: U9, plan: 'free', until: null });
   });
 
   it('subscription.updated: active → pro until period end; unpaid → free', async () => {
     const a = signed(evt('customer.subscription.updated', subscription('active')));
+    currentSub('active');
     expect(await provider().handleWebhook(a.payload, a.signature)).toMatchObject({
       plan: 'pro', until: new Date(PERIOD_END * 1000),
     });
+    vi.restoreAllMocks();
+    currentSub('unpaid');
     const b = signed(evt('customer.subscription.updated', subscription('unpaid')));
     expect(await provider().handleWebhook(b.payload, b.signature)).toMatchObject({ plan: 'free', until: null });
+  });
+
+  it('past_due → free (only active and trialing keep Pro)', async () => {
+    currentSub('past_due');
+    const a = signed(evt('customer.subscription.updated', subscription('past_due')));
+    expect(await provider().handleWebhook(a.payload, a.signature)).toMatchObject({ plan: 'free', until: null });
+    vi.restoreAllMocks();
+    currentSub('trialing');
+    const b = signed(evt('customer.subscription.updated', subscription('trialing')));
+    expect(await provider().handleWebhook(b.payload, b.signature)).toMatchObject({ plan: 'pro' });
+  });
+
+  it('out-of-order redelivery: deleted, then a stale updated(active) → stays free', async () => {
+    currentSub('canceled');
+    const del = signed(evt('customer.subscription.deleted', subscription('canceled')));
+    expect(await provider().handleWebhook(del.payload, del.signature)).toMatchObject({ plan: 'free' });
+    const stale = signed(evt('customer.subscription.updated', subscription('active')));
+    expect(await provider().handleWebhook(stale.payload, stale.signature)).toMatchObject({ plan: 'free', until: null });
   });
 
   it('ignores events it does not handle and subscriptions without a user', async () => {
     const a = signed(evt('invoice.paid', { id: 'in_1', object: 'invoice' }));
     expect(await provider().handleWebhook(a.payload, a.signature)).toBeNull();
+    vi.spyOn(stripe.subscriptions, 'retrieve').mockResolvedValue({ ...subscription('canceled'), metadata: {} } as never);
     const b = signed(evt('customer.subscription.deleted', { ...subscription('canceled'), metadata: {} }));
     expect(await provider().handleWebhook(b.payload, b.signature)).toBeNull();
+  });
+
+  it('a malformed metadata.userId is ignored (null), never saved', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    currentSub('active', 'not-a-uuid');
+    const a = signed(evt('customer.subscription.updated', subscription('active', 'not-a-uuid')));
+    expect(await provider().handleWebhook(a.payload, a.signature)).toBeNull();
+    expect(warn).toHaveBeenCalled();
   });
 
   it('rejects a bad signature with InvalidSignatureError', async () => {
@@ -133,6 +194,7 @@ describe('POST /api/stripe/webhook', () => {
     }
     vi.doUnmock('../src/lib/profiles');
     vi.doUnmock('../src/lib/db/client');
+    vi.doUnmock('stripe');
   });
 
   function request(payload: string, signature: string) {
@@ -152,16 +214,44 @@ describe('POST /api/stripe/webhook', () => {
     expect(savePlan).not.toHaveBeenCalled();
   });
 
+  /** The route builds its own Stripe client from env; give it a stubbed subscription lookup. */
+  function stubRetrieve(status: string, userId: string) {
+    vi.doMock('stripe', async (orig) => {
+      const Real = (await orig<typeof import('stripe')>()).default;
+      class FakeStripe extends Real {
+        constructor(key: string) {
+          super(key);
+          (this as unknown as { subscriptions: unknown }).subscriptions = { retrieve: async () => subscription(status, userId) };
+        }
+      }
+      return { default: FakeStripe };
+    });
+  }
+
   it('valid event → saves the plan change and returns 200', async () => {
     const savePlan = vi.fn().mockResolvedValue(undefined);
     const db = { fake: true };
     vi.doMock('../src/lib/profiles', () => ({ savePlan }));
     vi.doMock('../src/lib/db/client', () => ({ getDb: () => db }));
+    stubRetrieve('canceled', U5);
     const { POST } = await import('../src/app/api/stripe/webhook/route');
-    const { payload, signature } = signed(evt('customer.subscription.deleted', subscription('canceled', 'u-5')));
+    const { payload, signature } = signed(evt('customer.subscription.deleted', subscription('canceled', U5)));
     const res = await POST(request(payload, signature));
     expect(res.status).toBe(200);
-    expect(savePlan).toHaveBeenCalledWith(db, { userId: 'u-5', plan: 'free', until: null, customerId: 'cus_1' });
+    expect(savePlan).toHaveBeenCalledWith(db, { userId: U5, plan: 'free', until: null, customerId: 'cus_1' });
+  });
+
+  it('malformed metadata.userId → logged and acknowledged with 200, nothing saved', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const savePlan = vi.fn();
+    vi.doMock('../src/lib/profiles', () => ({ savePlan }));
+    vi.doMock('../src/lib/db/client', () => ({ getDb: () => ({}) }));
+    stubRetrieve('active', 'oops');
+    const { POST } = await import('../src/app/api/stripe/webhook/route');
+    const { payload, signature } = signed(evt('customer.subscription.updated', subscription('active', 'oops')));
+    const res = await POST(request(payload, signature));
+    expect(res.status).toBe(200);
+    expect(savePlan).not.toHaveBeenCalled();
   });
 
   it('payments not configured → 503', async () => {

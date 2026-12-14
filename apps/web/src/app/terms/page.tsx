@@ -15,6 +15,10 @@ export default function TermsPage() {
           markets, and a public record of how those callouts turned out. DexUp does not place trades, hold your money,
           or act for you on Polymarket or anywhere else.
         </p>
+        <p>
+          DexUp is independent and is not affiliated with, endorsed by or sponsored by Polymarket. “Polymarket” is
+          used only to say which markets the callouts are about.
+        </p>
       </section>
       <section>
         <h2>2. Information only, not advice</h2>

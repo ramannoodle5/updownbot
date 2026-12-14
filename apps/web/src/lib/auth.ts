@@ -2,7 +2,7 @@ import 'server-only';
 import { cookies } from 'next/headers';
 import { planFor } from '../../../engine/src/db/repo.ts';
 import { getDb } from './db/client';
-import { isAdminEmail, supabaseEnv } from './env';
+import { isAdminUserId, supabaseEnv } from './env';
 import { createSupabaseServer } from './supabase/server';
 
 export interface SessionPlan {
@@ -17,7 +17,7 @@ export interface Viewer extends SessionPlan {
   email: string | null;
 }
 
-/** The signed-in user (verified with Supabase), their plan and admin flag. */
+/** The signed-in user (verified with Supabase), their plan and admin flag (ADMIN_USER_IDS). */
 export async function getViewer(): Promise<Viewer> {
   // Always a request-time read, so a prerender never bakes in "signed out" or "not configured".
   await cookies();
@@ -30,7 +30,7 @@ export async function getViewer(): Promise<Viewer> {
   const db = getDb();
   const plan = db ? await planFor(db, user.id) : 'free';
   const email = user.email ?? null;
-  return { configured: true, userId: user.id, email, plan, isAdmin: isAdminEmail(email) };
+  return { configured: true, userId: user.id, email, plan, isAdmin: isAdminUserId(user.id) };
 }
 
 export async function getSessionPlan(): Promise<SessionPlan> {

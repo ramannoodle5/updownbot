@@ -7,8 +7,8 @@ import { getDb } from '../../../../lib/db/client';
 import { siteHost } from '../../../../lib/site';
 
 const C = {
-  bg: '#0B0712', surface: '#140C22', surface2: '#1D1230', border: '#2A1C45',
-  accent: '#8B5CF6', bright: '#A78BFA', down: '#F43F5E', text: '#EDE9FE', muted: '#A194C7',
+  bg: '#000000', surface: '#0C0B10', surface2: '#131218', border: '#232229',
+  accent: '#8B5CF6', bright: '#A78BFA', down: '#F43F5E', text: '#F5F5F7', muted: '#9B9BA4',
 };
 
 function notFound() {
@@ -69,7 +69,7 @@ function Card({ call, host }: { call: PublicCall; host: string }) {
         width: '100%', height: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'space-between',
         padding: '56px 64px', fontFamily: 'Inter', color: C.text,
         backgroundColor: C.bg,
-        backgroundImage: `radial-gradient(circle at 85% 0%, rgba(139,92,246,0.38), rgba(11,7,18,0) 55%), radial-gradient(circle at 0% 100%, rgba(139,92,246,0.16), rgba(11,7,18,0) 50%)`,
+        backgroundImage: `radial-gradient(circle at 85% 0%, rgba(139,92,246,0.12), rgba(0,0,0,0) 55%)`,
       }}
     >
       {/* Top: brand and market */}
@@ -84,7 +84,7 @@ function Card({ call, host }: { call: PublicCall; host: string }) {
             <span>Dex</span><span style={{ color: C.bright }}>Up</span>
           </div>
         </div>
-        <div style={{ display: 'flex', fontSize: 22, color: C.muted }}>Polymarket · Bitcoin Up or Down</div>
+        <div style={{ display: 'flex', fontSize: 22, color: C.muted }}>{t.header}</div>
       </div>
 
       {/* Middle: the call and the result */}
@@ -127,7 +127,10 @@ function Card({ call, host }: { call: PublicCall; host: string }) {
           <span style={{ color: C.bright, fontWeight: 700 }}>{`${host}/results/${call.id}`}</span>
         </div>
         <div style={{ display: 'flex', height: 2, backgroundColor: C.border }} />
-        <div style={{ display: 'flex', fontSize: 20, color: C.muted }}>{DISCLAIMER_TEXT}</div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 19, color: C.muted }}>
+          <span>{DISCLAIMER_TEXT}</span>
+          <span style={{ fontSize: 16 }}>{t.affiliation}</span>
+        </div>
       </div>
     </div>
   );

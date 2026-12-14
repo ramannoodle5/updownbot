@@ -13,7 +13,7 @@ export function DirectionPill({ dir, size = 'md', className }: { dir: Dir; size?
         size === 'sm' && 'px-2 py-0.5 text-xs',
         size === 'md' && 'px-3 py-1 text-sm',
         size === 'lg' && 'px-4 py-1.5 text-lg',
-        up ? 'border-accent/50 bg-accent/15 text-accent-bright' : 'border-down/50 bg-down/10 text-down',
+        up ? 'border-accent/50 bg-accent/10 text-accent-bright' : 'border-down/50 bg-down/10 text-down',
         className,
       )}
     >

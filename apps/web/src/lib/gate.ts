@@ -37,13 +37,17 @@ export interface GateGrade {
   wilsonHigh: number;
   bandLow: number;
   bandHigh: number;
+  /** Over calls with a 10 s fill only. */
   roiPct: number;
+  /** Settled calls without a 10 s fill (pnl null): counted in n and win rate, excluded from ROI. */
+  missingFill: number;
   pass: boolean;
 }
 
 /**
  * Launch gate (spec §7) over ALL settled calls, paper mode included (VOID and pending skipped).
- * Pass = n ≥ 100 AND the 90% Wilson interval overlaps the grade's band AND ROI > 0.
+ * Pass = n ≥ 100 AND the 90% Wilson interval overlaps the grade's band AND ROI > 0
+ * (ROI over calls with a 10 s fill only; win rate over every WIN/LOSS).
  */
 export function gateStatus(rows: readonly GateRow[]): Record<ShownGrade, GateGrade> {
   const bands = gradeBands();
@@ -52,15 +56,19 @@ export function gateStatus(rows: readonly GateRow[]): Record<ShownGrade, GateGra
     let n = 0;
     let wins = 0;
     let pnl = 0;
+    let pnlN = 0;
     for (const r of rows) {
       if (r.grade !== grade || (r.outcome !== 'WIN' && r.outcome !== 'LOSS')) continue;
       n += 1;
       if (r.outcome === 'WIN') wins += 1;
-      pnl += r.pnlUsd ?? 0;
+      if (r.pnlUsd !== null && Number.isFinite(r.pnlUsd)) {
+        pnl += r.pnlUsd;
+        pnlN += 1;
+      }
     }
     const [wilsonLow, wilsonHigh] = wilson(wins, n);
     const [bandLow, bandHigh] = bands[grade];
-    const roiPct = n ? (pnl / (n * config.entryStakeUsd)) * 100 : 0;
+    const roiPct = pnlN ? (pnl / (pnlN * config.entryStakeUsd)) * 100 : 0;
     const overlaps = wilsonLow <= bandHigh && wilsonHigh >= bandLow;
     out[grade] = {
       n,
@@ -70,6 +78,7 @@ export function gateStatus(rows: readonly GateRow[]): Record<ShownGrade, GateGra
       bandLow,
       bandHigh,
       roiPct,
+      missingFill: n - pnlN,
       pass: n >= GATE_MIN_CALLS && overlaps && roiPct > 0,
     };
   }

@@ -9,7 +9,7 @@ export const metadata: Metadata = { title: 'Risk disclaimer' };
 export default function DisclaimerPage() {
   return (
     <LegalPage title="Risk disclaimer" updated="13 December 2026">
-      <p className="rounded-xl border border-accent/40 bg-accent/10 p-4 text-base font-medium text-text">{DISCLAIMER_TEXT}</p>
+      <p className="rounded-xl border border-border bg-surface p-4 text-base font-medium text-text">{DISCLAIMER_TEXT}</p>
       <section>
         <h2>You can lose the money you put in</h2>
         <p>
