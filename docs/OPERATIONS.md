@@ -107,7 +107,7 @@ $env:DATABASE_URL = '<session pooler string>'; npm run db:migrate
 Remove-Item Env:DATABASE_URL   # so later commands don't hit production by accident
 ```
 
-You should see `[migrate] applied 3 migration(s)`. Running it again prints `database is up to date`.
+You should see `[migrate] applied 4 migration(s)`. Running it again prints `database is up to date`.
 It is safe to run any time. The engine container also runs it every time it starts.
 
 ### 1.4 Stripe (payments)
@@ -331,6 +331,29 @@ Read the report. Ship the new model only if its per-grade win rates and simulate
 commit the two JSON files, push, and on the server run `git pull && dc up -d --build engine`. `/admin`
 shows the new model version. Each callout records the model version that made it.
 
+### 5.1 Per-market thresholds (retuning the grade cutoffs)
+
+5m and 15m are different markets, so each has its own grade cutoffs (minimum win chance and
+indicator agreement for A+, A and B) and its own minimum edge over the ask. They live in
+`packages/core/src/config.ts` as `gradesByKind` and `minEdgeByKind`; a market without an entry uses
+the shared `grades` / `minEdge`. Retune them after a retrain, or when the paper record shows a grade
+outside its band:
+
+```sh
+# Needs the last ~7 days of Polymarket prices, so run it within a week of the dates you name.
+npm run -w @dexup/backtest tune -- --calib-from <d1> --valid-from <d2> --test-from <d3> --to <d4>
+```
+
+It trains a model on the days before `<d1>`, calibrates it on `<d1>`..`<d2>`, picks each market's
+cutoffs on the validation days `<d2>`..`<d3>` (best pessimistic simulated ROI with at least 30 calls a
+week, a B-or-better win rate of at least 60% and every grade inside its band), and only reports the
+test days `<d3>`..`<d4>`. The report is `apps/backtest/reports/tune-<date>.md`. Copy the chosen values
+into `config.ts` only if the test days hold up too, with a comment naming the report, then redeploy
+the engine. The website shows the grade the engine sends, so it needs no change.
+
+Changing `config.ts` (or any file in `packages/core/src`) also invalidates the backtest's cached
+datasets; the next backtest run rebuilds them, which takes a while.
+
 ---
 
 ## 6. Backups
@@ -409,6 +432,24 @@ Database size: every hour the engine deletes 1-second bars older than 6 hours an
 older than 25 hours (the chart shows at most 24 hours). Callouts, their events and results, scalps,
 hidden signals and the daily fingerprints are the track record and are never deleted. You can still
 check the size in Supabase (Database → Usage) now and then.
+
+**Clock offset and late trades.** The engine keeps 1-second bars on exchange time. It estimates how
+far the server clock is from the exchanges (from trade timestamps) and closes each second about
+0.75 s after it ends on exchange time, so a slightly fast or slow server clock doesn't cut bars short.
+A trade that arrives for a second that is already closed is dropped and counted. If more than 20% of
+trades in the last minute are late (or every trade from a primary venue is), the log says `dropping late trades: clock offset ~N ms (…% late …)` and later
+`late trades stopped`. A steady stream of these means the server clock is drifting (check
+`timedatectl`) or the network is slow. The burst of old trades Coinbase replays when it reconnects
+is history, not late, and is never counted.
+
+**Warm-up after a start.** Calls need 15 minutes of 1-second bars (at least 10 minutes with trades)
+and an hour of 1-minute bars. Stored bars from before a restart count, so a quick restart is warm
+almost at once; a cold start takes about 15 minutes. While warming, the live feed to the site
+carries the progress (traded 1s bars x/600, 1m bars y/60), no calls are made, and the log says what
+is short at most every 5 minutes:
+`warming up, no calls yet: traded 1s bars 312/600, model 1m bars 60/60; short: …`. When ready it logs
+`warm-up complete: calls enabled` once. A call already open from before the restart keeps its
+lock-in alert but gets no new warnings until the engine is warm.
 
 Price history: at start and then hourly the engine fills any gaps in the last 25 hours of 1-minute
 bars from Binance futures candles, so the chart and the model's 1-minute indicators have history
