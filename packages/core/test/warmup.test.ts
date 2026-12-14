@@ -1,0 +1,39 @@
+import { describe, expect, it } from 'vitest';
+import { resample } from '../src/bars';
+import { buildContext } from '../src/indicators/context';
+import { WARMUP_GATE, warmupStatus } from '../src/warmup';
+import { windowFor } from '../src/window';
+import type { Bar } from '../src/types';
+import { makeBars } from './fixtures';
+
+const T0 = 1_765_584_000;
+const ctxOf = (bars1s: Bar[], history?: Bar[]) => {
+  const nowSec = bars1s.at(-1)!.t + 1;
+  return buildContext({ nowSec, window: windowFor('5m', nowSec), priceToBeat: 1, bars1s, book: null, deriv: null, bars1mHistory: history });
+};
+
+describe('warmupStatus (no calls until the context is like training)', () => {
+  it('is ready with ≥ 900 1s bars (≥ 600 traded), ≥ 60 futures-consistent 1m bars and a computable ATR', () => {
+    expect(WARMUP_GATE).toEqual({ min1s: 900, minTraded1s: 600, min1m: 60 });
+    expect(warmupStatus(ctxOf(makeBars({ n: 3700, drift: 0, buyShare: 0.5, t0: T0, seed: 1 })))).toEqual({ ready: true, missing: [] });
+  });
+
+  it('a cold start is not ready: too few 1s bars, too few 1m bars, no ATR', () => {
+    const s = warmupStatus(ctxOf(makeBars({ n: 300, drift: 0, buyShare: 0.5, t0: T0, seed: 1 })));
+    expect(s.ready).toBe(false);
+    expect(s.missing).toEqual(expect.arrayContaining(['1s bars 300/900', 'traded 1s bars 300/600', '1m bars 5/60', 'ATR']));
+  });
+
+  it('flat-filled seconds do not count as traded', () => {
+    const bars = makeBars({ n: 3700, drift: 0, buyShare: 0.5, t0: T0, seed: 1 }).map((b, i) => (i >= 3100 ? { ...b, trades: 0 } : b));
+    expect(warmupStatus(ctxOf(bars)).missing).toEqual(['traded 1s bars 300/600']);
+  });
+
+  it('stored history counts toward the 1m minimum only when it has a taker split (Coinbase-filled minutes do not)', () => {
+    const live = makeBars({ n: 1000, drift: 0, buyShare: 0.5, t0: T0 + 3600, seed: 2 });
+    const hist = resample(makeBars({ n: 3600, drift: 0, buyShare: 0.5, t0: T0, seed: 3 }), 60);
+    expect(warmupStatus(ctxOf(live, hist)).ready).toBe(true);
+    const coinbase = hist.map((b) => ({ ...b, buyVol: 0, sellVol: 0 }));
+    expect(warmupStatus(ctxOf(live, coinbase)).missing).toEqual(['1m bars 17/60']);
+  });
+});

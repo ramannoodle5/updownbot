@@ -24,3 +24,6 @@ export type {
 } from './state';
 export { openScalp, stepScalp, scalpPnl } from './scalp';
 export type { ScalpPos } from './scalp';
+export { ExchangeClock } from './clock';
+export { WARMUP_GATE, warmupStatus } from './warmup';
+export type { WarmupStatus } from './warmup';

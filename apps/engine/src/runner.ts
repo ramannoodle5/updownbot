@@ -2,7 +2,8 @@ import type { EventEmitter } from 'node:events';
 import {
   type Bar, type BookSnapshot, type DerivSnapshot, type EngineEvent, type Evaluation, type MarketKind,
   type MarketWindow, type ModelSpec, type PublishedCall, type Trade, type Venue, type WindowState,
-  BarAggregator, HISTORY_1M_BARS, avgFill, buildContext, config, evaluate, initWindow, resample, stepWindow, twap60, windowFor, withHistory1m, worthIt,
+  BarAggregator, ExchangeClock, HISTORY_1M_BARS, avgFill, buildContext, config, evaluate, initWindow, resample, stepWindow, twap60,
+  warmupStatus, windowFor, withHistory1m, worthIt,
 } from '@dexup/core';
 import { loadModel } from '@dexup/core/node';
 import type { BarRow, CalloutRow, EngineHeartbeat, insertHidden } from './db/repo.ts';
@@ -81,9 +82,23 @@ export interface RunnerDeps {
   model?: (kind: MarketKind) => ModelSpec;
   schedule?: (fn: () => void, ms: number) => void;
   nowMs?: () => number;
+  /**
+   * Exchange-time clock: bars close, and windows step, by exchange time estimated from trade
+   * timestamps, never by the local wall clock (default: 750 ms grace).
+   */
+  clock?: ExchangeClock;
+  /** Venues whose trades must not all be late (default: binance-fut, coinbase, as PRIMARY_VENUES). */
+  primaryVenues?: readonly Venue[];
   log?: (msg: string) => void;
   hooks?: RunnerHooks;
 }
+
+/** Late trades are measured over this many ticks (seconds). */
+export const LATE_WINDOW_SEC = 10;
+/** More than this share of late trades in LATE_WINDOW_SEC marks the feeds unhealthy. */
+export const MAX_LATE_RATIO = 0.2;
+/** A primary venue counts as all-late only with at least this many trades in the window. */
+const MIN_VENUE_TRADES = 5;
 
 interface Slot {
   state: WindowState;
@@ -158,8 +173,26 @@ export class Runner {
   /** Stored closed 1m bars under the live 1m series (see loadHistory1m). */
   private hist1m: Bar[] = [];
 
+  private readonly clock: ExchangeClock;
+  private readonly primaryVenues: readonly Venue[];
+  /** Trades and late trades per venue since the last tick, and the last LATE_WINDOW_SEC ticks. */
+  private flowNow = new Map<Venue, { n: number; late: number }>();
+  private flowRing: Map<Venue, { n: number; late: number }>[] = [];
+  private lateTrouble = false;
+  private lateRatio = 0;
+  private offsetMs = 0;
+  /** Bar-clock second of the last tick that stepped the windows. */
+  private lastStepSec: number | null = null;
+  private warmingLogged: boolean | null = null;
+
   private readonly onTrade = (t: Trade): void => {
+    this.clock.observe(this.nowMs(), t.tsMs);
+    const before = this.agg.lateCount;
     this.agg.add(t);
+    const f = this.flowNow.get(t.venue) ?? { n: 0, late: 0 };
+    f.n++;
+    if (this.agg.lateCount > before) f.late++;
+    this.flowNow.set(t.venue, f);
     if (t.venue !== 'binance-fut') return;
     this.futBySec.set(Math.floor(t.tsMs / 1000), t.price);
     this.futLastMs = Math.max(this.futLastMs, t.tsMs);
@@ -172,6 +205,8 @@ export class Runner {
     this.model = deps.model ?? loadModel;
     this.schedule = deps.schedule ?? ((fn, ms) => void setTimeout(fn, ms));
     this.nowMs = deps.nowMs ?? Date.now;
+    this.clock = deps.clock ?? new ExchangeClock();
+    this.primaryVenues = deps.primaryVenues ?? ['binance-fut', 'coinbase'];
     this.log = deps.log ?? ((m) => console.log(`[runner] ${m}`));
     this.hooks = deps.hooks ?? {};
     deps.hub.on('trade', this.onTrade);
@@ -215,11 +250,22 @@ export class Runner {
     }
   }
 
-  async tick(nowSec: number): Promise<void> {
+  /**
+   * One engine step. `localSec` is the local wall-clock second of the tick; everything else runs on
+   * the bar clock: the newest second whose trades should all have arrived by exchange time
+   * (ExchangeClock: local time − measured offset − grace). Closing seconds by the local clock dropped
+   * every trade on a PC 1.6 s ahead. Windows step on the same clock, so the model sees exactly the
+   * seconds before nowSec (as in training) and Polymarket windows follow exchange time.
+   */
+  async tick(localSec: number): Promise<void> {
+    const localMs = Math.max(localSec * 1000, this.nowMs());
+    this.offsetMs = this.clock.offsetMs(localMs);
+    const nowSec = this.clock.closableSec(localMs);
     try {
       this.closeBars(nowSec);
       this.futRef = this.futuresRef(nowSec);
-      const healthy = this.deps.health.healthy(this.nowMs());
+      this.measureLate();
+      const healthy = this.deps.health.healthy(this.nowMs()) && !this.lateTrouble;
       if (healthy !== this.lastHealthy) {
         this.lastHealthy = healthy;
         this.log(`feeds ${healthy ? 'healthy' : 'UNHEALTHY'}`);
@@ -228,6 +274,9 @@ export class Runner {
       await this.refreshKillSwitch(nowSec);
       const feedsHealthy = healthy && !this.killSwitch;
       this.writeEngineState(nowSec, feedsHealthy);
+      // Offset jitter can map two ticks to one bar second: step the windows once per second.
+      if (nowSec === this.lastStepSec) return;
+      this.lastStepSec = nowSec;
       for (const kind of KINDS) {
         try {
           await this.stepKind(kind, nowSec, feedsHealthy);
@@ -339,13 +388,50 @@ export class Runner {
     return null;
   }
 
+  /**
+   * Late trades over the last LATE_WINDOW_SEC ticks. Feeds are unhealthy while more than
+   * MAX_LATE_RATIO of trades are late, or every trade of a primary venue is (the hub marks venues
+   * healthy on receipt, so dropped trades would otherwise go unnoticed).
+   */
+  private measureLate(): void {
+    this.flowRing.push(this.flowNow);
+    this.flowNow = new Map();
+    if (this.flowRing.length > LATE_WINDOW_SEC) this.flowRing.shift();
+    let n = 0;
+    let late = 0;
+    const byVenue = new Map<Venue, { n: number; late: number }>();
+    for (const m of this.flowRing) {
+      for (const [v, f] of m) {
+        n += f.n;
+        late += f.late;
+        const a = byVenue.get(v) ?? { n: 0, late: 0 };
+        a.n += f.n;
+        a.late += f.late;
+        byVenue.set(v, a);
+      }
+    }
+    this.lateRatio = n > 0 ? late / n : 0;
+    const venueAllLate = this.primaryVenues.some((v) => {
+      const a = byVenue.get(v);
+      return a !== undefined && a.n >= MIN_VENUE_TRADES && a.late === a.n;
+    });
+    const trouble = this.lateRatio > MAX_LATE_RATIO || venueAllLate;
+    if (trouble && !this.lateTrouble) {
+      this.log(`dropping late trades: clock offset ~${Math.round(this.offsetMs)} ms (${Math.round(this.lateRatio * 100)}% late in ${LATE_WINDOW_SEC} s)`);
+    } else if (!trouble && this.lateTrouble) this.log('late trades stopped');
+    this.lateTrouble = trouble;
+  }
+
   /** Every STATE_EVERY_SEC: feed health and the heartbeat to engine_state (for /admin and /status). */
   private writeEngineState(nowSec: number, healthy: boolean): void {
     if (this.stateWriteSec !== null && nowSec - this.stateWriteSec < STATE_EVERY_SEC) return;
     this.stateWriteSec = nowSec;
     const repo = this.deps.repo;
     const lastSeen = this.deps.health.lastSeen();
-    const hb: EngineHeartbeat = { at: this.nowMs(), healthy, publicMode: this.publicMode };
+    const hb: EngineHeartbeat = {
+      at: this.nowMs(), healthy, publicMode: this.publicMode,
+      clockOffsetMs: Math.round(this.offsetMs), lateRatio: Math.round(this.lateRatio * 1000) / 1000,
+    };
     this.track('setFeedHealth', () => repo.setFeedHealth(lastSeen));
     this.track('setEngineHeartbeat', () => repo.setEngineHeartbeat(hb));
   }
@@ -372,12 +458,22 @@ export class Runner {
     const ptb = slot.state.priceToBeat ?? slot.ptb;
     const spec = this.model(kind);
     let ev: Evaluation | null = null;
+    let warming = false;
     if (ptb !== null && this.bars.length > 0) {
       const refClose = this.futRef?.at(-1)?.c;
       const ctx = buildContext({ nowSec, window: w, priceToBeat: ptb, bars1s: this.bars, book: this.book, deriv: this.deriv, refClose, bars1mHistory: this.hist1m,
       });
       ev = evaluate(ctx, spec);
+      const warm = warmupStatus(ctx);
+      warming = !warm.ready;
+      if (warming !== this.warmingLogged) {
+        this.warmingLogged = warming;
+        this.log(warming ? `warming up, no calls yet: ${warm.missing.join(', ')}` : 'warm: calls enabled');
+      }
     }
+    // Until the context is like training, no new call: the state machine keeps scanning (an open
+    // call still gets its warnings).
+    const stepEval = warming && !slot.state.call ? null : ev;
 
     const m = slot.market;
     const books = this.deps.books;
@@ -388,7 +484,7 @@ export class Runner {
 
     const { state, events } = stepWindow(
       slot.state,
-      { nowSec, feedsHealthy, priceToBeat: ptb, eval: ev, askUp, askDown, bidCalled },
+      { nowSec, feedsHealthy, priceToBeat: ptb, eval: stepEval, askUp, askDown, bidCalled },
       spec.version,
     );
     slot.state = state;
@@ -397,6 +493,7 @@ export class Runner {
     if (ev) {
       this.deps.bus.publish({
         t: 'scan', kind, agree: ev.agree, total: ev.total, direction: ev.direction, grade: ev.grade, askUp, askDown,
+        ...(warming ? { warming: true } : {}),
       });
     }
   }
