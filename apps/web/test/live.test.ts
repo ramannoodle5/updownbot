@@ -219,6 +219,8 @@ describe('reduceLive', () => {
     // A downgrade drops the live scan at once.
     s = reduceLive(s, { t: 'plan', plan: 'free' });
     expect(s.plan).toBe('free');
+    s = reduceLive(s, { t: 'plan', plan: 'none' });
+    expect(s.plan).toBe('none');
     expect(selectLive(s, '15m').scan).toBeNull();
   });
 });

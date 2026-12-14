@@ -1,6 +1,12 @@
 import type { ServerMessage } from '../../../engine/src/bus.ts';
 
-export type LiveStatus = 'connecting' | 'live' | 'reconnecting';
+/** `refused`: the gateway closed with 4402 (no active subscription); the tab stops reconnecting. */
+export type LiveStatus = 'connecting' | 'live' | 'reconnecting' | 'refused';
+
+/** Sent by the gateway right before a 4402 close (bus.ts's Plan has no 'none'). */
+export type NoPlanMessage = { t: 'plan'; plan: 'none' };
+/** Everything the gateway can send this tab. */
+export type GatewayMessage = ServerMessage | NoPlanMessage;
 
 /** Reconnect delay: 1 s doubling to 30 s, plus up to 30% jitter (`jitter` in [0, 1]). */
 export function backoffMs(attempt: number, jitter = Math.random()): number {
@@ -12,10 +18,10 @@ export function backoffMs(attempt: number, jitter = Math.random()): number {
 export const SILENCE_MS = 15_000;
 /** The gateway closes with this code on a bad or expired token. */
 const CLOSE_AUTH = 4401;
-/** After this many token refusals in a row, connect anonymously (free feed) instead of looping. */
-const AUTH_FAILURES_BEFORE_FALLBACK = 3;
-/** How long the anonymous fallback lasts before the token is tried again. */
-export const FALLBACK_MS = 5 * 60_000;
+/** The gateway closes with this code when the user has no active subscription (DexUp is paid only). */
+export const CLOSE_SUBSCRIPTION_REQUIRED = 4402;
+/** After this many token refusals in a row the tab says so (it keeps retrying the token; there is no anonymous feed). */
+const AUTH_FAILURES_BEFORE_NOTICE = 3;
 /** The gateway closes a socket that has not authenticated within 5 s; never wait longer than this for a token. */
 export const TOKEN_TIMEOUT_MS = 3000;
 
@@ -33,9 +39,9 @@ function tokenWithin(getToken: () => Promise<string | null>, ms: number): Promis
 export interface LiveConnectionOpts {
   url: string;
   getToken(): Promise<string | null>;
-  onMessage(msg: ServerMessage): void;
+  onMessage(msg: GatewayMessage): void;
   onStatus(status: LiveStatus): void;
-  /** true: the token was refused repeatedly and the tab fell back to the free feed; false: it recovered. */
+  /** true: the sign-in token was refused repeatedly; false: it was accepted again. */
   onAuthFallback?(on: boolean): void;
 }
 
@@ -44,9 +50,9 @@ export class LiveConnection {
   private ws: WebSocket | null = null;
   private attempt = 0;
   private authFailures = 0;
-  /** Anonymous (free feed) until this time after repeated token refusals. */
-  private anonymousUntil = 0;
   private fellBack = false;
+  /** Closed with 4402: no reconnects until the page reloads (after subscribing). */
+  private refused = false;
   /** The current socket sent a non-null token. */
   private sentToken = false;
   private stopped = false;
@@ -58,6 +64,7 @@ export class LiveConnection {
 
   start(): void {
     this.stopped = false;
+    this.refused = false;
     this.connect();
     this.watchdog = setInterval(() => this.checkSilence(), 5_000);
     document.addEventListener('visibilitychange', this.onWake);
@@ -75,7 +82,7 @@ export class LiveConnection {
 
   /** Back from a hidden tab or offline: reconnect now rather than waiting out the backoff. */
   private readonly onWake = (): void => {
-    if (this.stopped || document.visibilityState !== 'visible') return;
+    if (this.stopped || this.refused || document.visibilityState !== 'visible') return;
     const open = this.ws && this.ws.readyState <= WebSocket.OPEN;
     if (open && Date.now() - this.lastMsgAt < SILENCE_MS) return;
     this.attempt = 0;
@@ -96,8 +103,7 @@ export class LiveConnection {
     this.lastMsgAt = Date.now();
     ws.onopen = () => {
       void (async () => {
-        const anonymous = Date.now() < this.anonymousUntil;
-        const token = anonymous ? null : await tokenWithin(() => this.o.getToken(), TOKEN_TIMEOUT_MS);
+        const token = await tokenWithin(() => this.o.getToken(), TOKEN_TIMEOUT_MS);
         if (this.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
         ws.send(JSON.stringify({ op: 'auth', token }));
         this.sentToken = token !== null;
@@ -105,9 +111,9 @@ export class LiveConnection {
     };
     ws.onmessage = (ev) => {
       this.lastMsgAt = Date.now();
-      let msg: ServerMessage;
+      let msg: GatewayMessage;
       try {
-        msg = JSON.parse(String(ev.data)) as ServerMessage;
+        msg = JSON.parse(String(ev.data)) as GatewayMessage;
       } catch {
         return;
       }
@@ -127,10 +133,16 @@ export class LiveConnection {
     ws.onclose = (ev) => {
       if (this.ws !== ws) return;
       this.ws = null;
+      if (ev.code === CLOSE_SUBSCRIPTION_REQUIRED) {
+        // No subscription: reconnecting would only be refused again.
+        this.refused = true;
+        if (this.retry) clearTimeout(this.retry);
+        this.retry = null;
+        this.o.onStatus('refused');
+        return;
+      }
       // Only a refused token counts (not a timeout before auth, nor a null token).
-      if (ev.code === CLOSE_AUTH && this.sentToken && ++this.authFailures >= AUTH_FAILURES_BEFORE_FALLBACK) {
-        this.authFailures = 0;
-        this.anonymousUntil = Date.now() + FALLBACK_MS;
+      if (ev.code === CLOSE_AUTH && this.sentToken && ++this.authFailures >= AUTH_FAILURES_BEFORE_NOTICE && !this.fellBack) {
         this.fellBack = true;
         this.o.onAuthFallback?.(true);
       }
@@ -156,7 +168,7 @@ export class LiveConnection {
   }
 
   private schedule(delay = backoffMs(this.attempt++)): void {
-    if (this.stopped) return;
+    if (this.stopped || this.refused) return;
     this.o.onStatus('reconnecting');
     if (this.retry) clearTimeout(this.retry);
     this.retry = setTimeout(() => this.connect(), delay);

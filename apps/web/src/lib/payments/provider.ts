@@ -2,7 +2,8 @@
  * Billing sits behind this interface so Stripe can be swapped for another provider
  * (crypto checkout, Whop, …) without touching the rest of the site (spec §8).
  */
-export type PriceKey = 'pro_monthly' | 'pro_yearly';
+/** `founding` is optional (STRIPE_PRICE_FOUNDING): a lifetime-locked Pro price for the first members. */
+export type PriceKey = 'pro_monthly' | 'pro_yearly' | 'founding';
 export type Plan = 'free' | 'pro';
 
 export interface PlanChange {
@@ -20,10 +21,10 @@ export interface PaymentProvider {
   handleWebhook(rawBody: string, signature: string): Promise<PlanChange | null>;
 }
 
-export const PRICE_KEYS: readonly PriceKey[] = ['pro_monthly', 'pro_yearly'];
+export const PRICE_KEYS: readonly PriceKey[] = ['pro_monthly', 'pro_yearly', 'founding'];
 
 export function isPriceKey(v: unknown): v is PriceKey {
-  return v === 'pro_monthly' || v === 'pro_yearly';
+  return typeof v === 'string' && (PRICE_KEYS as readonly string[]).includes(v);
 }
 
 /** The webhook signature did not verify; answer 400. */

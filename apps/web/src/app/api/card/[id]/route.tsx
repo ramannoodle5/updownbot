@@ -15,7 +15,7 @@ function notFound() {
   return new Response('Not found', { status: 404, headers: { 'cache-control': 'no-store' } });
 }
 
-/** Share card for X: 1200×675 PNG. Only settled, public calls past the free delay. */
+/** Share card for X: 1200×675 PNG. Only settled public calls whose window has ended. */
 export async function GET(_request: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const db = getDb();

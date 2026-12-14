@@ -3,12 +3,13 @@ import { and, count, desc, eq, gte, inArray, isNotNull, lte, type SQL } from 'dr
 import type { WebDb } from '../db/client';
 import { callouts, dailyHashes } from '../db/schema';
 import type { TodayRow } from '../dash';
-import { publicCutoff, SHOWN_GRADES, type ShownGrade, type StatRow } from '../stats';
+import { SHOWN_GRADES, type ShownGrade, type StatRow } from '../stats';
 
 /**
  * The only path from the database to public pages, the results API, CSV and share cards.
- * Every query here is limited to public calls of a shown grade published at least
- * `freeDelaySec` ago. It never reads scalp results, hidden signals or indicator votes.
+ * Every query here is limited to settled public calls of a shown grade whose market window has
+ * already ended, so the public record can never show a call that is still live (live calls are
+ * for subscribers only). It never reads scalp results, hidden signals or indicator votes.
  */
 
 export interface PublicCall {
@@ -88,7 +89,8 @@ export function toPublicCall(r: Selected): PublicCall {
 function visible(now: Date): SQL {
   return and(
     eq(callouts.public, true),
-    lte(callouts.publishedAt, publicCutoff(now)),
+    isNotNull(callouts.outcome),
+    lte(callouts.windowEnd, Math.floor(now.getTime() / 1000)),
     inArray(callouts.grade, [...SHOWN_GRADES]),
   )!;
 }

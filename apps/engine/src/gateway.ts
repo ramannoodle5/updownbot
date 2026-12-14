@@ -1,6 +1,5 @@
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
-import { config } from '@dexup/core';
 import { jwtVerify } from 'jose';
 import { type WebSocket, WebSocketServer } from 'ws';
 import type { ActiveCall, Bus, LiveMessage, Plan, ResultSummary, ServerMessage, WindowInfo } from './bus.ts';
@@ -9,7 +8,6 @@ import type { ActiveCall, Bus, LiveMessage, Plan, ResultSummary, ServerMessage, 
 export const AUTH_TIMEOUT_MS = 5_000;
 /** Every authenticated socket's plan is re-read this often. */
 export const RECHECK_MS = 60_000;
-const RELEASE_EVERY_MS = 1_000;
 /** Largest client frame accepted (clients only ever send small auth messages). */
 export const MAX_PAYLOAD_BYTES = 64 * 1024;
 /** A socket may re-authenticate at most this often. */
@@ -19,6 +17,14 @@ const RESULTS_LIMIT = 20;
 const MAX_BUFFERED_BYTES = 4 * 1024 * 1024;
 const CLOSE_AUTH = 4401;
 const CLOSE_BAD_REQUEST = 4400;
+/** Closed because the user has no active Pro subscription (DexUp is paid only; there is no free feed). */
+export const CLOSE_SUBSCRIPTION_REQUIRED = 4402;
+/** Closed because the plan could not be read; the client may retry. */
+const CLOSE_PLAN_LOOKUP_FAILED = 1011;
+
+/** Sent right before a 4402 close. bus.ts's Plan has no 'none', so the gateway adds this frame itself. */
+type NoPlanMessage = { t: 'plan'; plan: 'none' };
+type OutMessage = ServerMessage | NoPlanMessage;
 
 export interface CallInfo {
   publishedSec: number;
@@ -29,7 +35,7 @@ export interface GatewayDeps {
   bus: Bus;
   port: number;
   host?: string;
-  /** Supabase JWT secret (HS256). Unset: every token is rejected; anonymous (`token: null`) still works. */
+  /** Supabase JWT secret (HS256). Unset: every token is rejected (and anonymous sockets are refused). */
   jwtSecret: string | undefined;
   /** PUBLIC_MODE: false (paper mode) keeps scans and callouts admin-only. */
   publicMode: boolean;
@@ -66,19 +72,17 @@ export { toResultSummary } from './bus.ts';
 const errMsg = (err: unknown): string => (err as Error)?.message ?? String(err);
 
 /**
- * WebSocket gateway on `/live`. Plan gating:
- * - admin (ADMIN_USER_IDS): everything, including paper-mode (public=false) callouts;
+ * WebSocket gateway on `/live`. DexUp is paid only:
+ * - admin (ADMIN_USER_IDS): everything, including paper-mode (public=false) callouts; no subscription needed;
  * - pro: everything public, live (scans only when PUBLIC_MODE is on);
- * - free / anonymous: bar, window, health live; public callouts and results only once the call
- *   was published freeDelaySec ago; no scan, no events.
+ * - anyone else (signed in without Pro, or anonymous): `{t:'plan', plan:'none'}`, then closed with 4402.
+ *   There is no free tier and no delayed feed. LOCAL_VIEWER=admin (dev only) makes anonymous sockets admins.
  */
 export class Gateway {
   private wss: WebSocketServer | null = null;
   private readonly socks = new Set<Sock>();
   /** Calls seen on the bus (publish time, visibility), for gating their events and results. */
   private readonly calls = new Map<string, CallInfo>();
-  /** Public callouts/results waiting for the free delay, ordered by release time. */
-  private delayed: { releaseSec: number; msg: LiveMessage }[] = [];
   private timers: NodeJS.Timeout[] = [];
   private readonly verifyKey: Uint8Array | null;
   private readonly nowSec: () => number;
@@ -95,7 +99,7 @@ export class Gateway {
       else this.log('WARNING: LOCAL_VIEWER is set but NODE_ENV=production: IGNORED. Anonymous sockets stay anonymous.');
     }
     this.verifyKey = deps.jwtSecret ? new TextEncoder().encode(deps.jwtSecret) : null;
-    if (!this.verifyKey) this.log('SUPABASE_JWT_SECRET unset: signed-in users are refused, anonymous sockets get the free feed');
+    if (!this.verifyKey) this.log('SUPABASE_JWT_SECRET unset: every token is refused (only LOCAL_VIEWER sockets can connect)');
   }
 
   /** Starts listening (idempotent); resolves with the bound port. */
@@ -109,10 +113,7 @@ export class Gateway {
       wss.on('error', (err) => this.log(`server error: ${errMsg(err)}`));
       await once(wss, 'listening');
       this.deps.bus.on('message', this.onBus);
-      this.timers.push(
-        setInterval(() => this.releaseDue(), RELEASE_EVERY_MS),
-        setInterval(() => void this.recheckPlans(), this.deps.recheckMs ?? RECHECK_MS),
-      );
+      this.timers.push(setInterval(() => void this.recheckPlans(), this.deps.recheckMs ?? RECHECK_MS));
       this.log(`listening on :${(wss.address() as AddressInfo).port}/live`);
     }
     return (this.wss.address() as AddressInfo).port;
@@ -132,32 +133,19 @@ export class Gateway {
     if (wss) await new Promise<void>((done) => wss.close(() => done()));
   }
 
-  /** Sends free sockets the delayed messages whose time has come. */
-  releaseDue(): void {
-    const now = this.nowSec();
-    const due = this.delayed.filter((d) => d.releaseSec <= now);
-    if (!due.length) return;
-    this.delayed = this.delayed.filter((d) => d.releaseSec > now);
-    for (const d of due) this.broadcast(d.msg, (s) => isFree(s));
-  }
-
-  /** Re-reads every signed-in socket's plan; on a change sends `{t:'plan'}` and a fresh snapshot. */
+  /** Re-reads every subscriber's plan; a lapsed subscription gets `{t:'plan', plan:'none'}` and a 4402 close. */
   async recheckPlans(): Promise<void> {
     await Promise.all(
       [...this.socks].map(async (s) => {
-        if (!s.ready || !s.userId) return;
+        if (!s.ready || !s.userId || s.admin) return;
         let plan: Plan;
         try {
           plan = await this.deps.planFor(s.userId);
         } catch (err) {
           this.log(`plan recheck failed for ${s.userId}: ${errMsg(err)}`);
-          return;
+          return; // keep the socket; the next recheck decides
         }
-        if (plan === s.plan) return;
-        s.plan = plan;
-        s.ready = false;
-        this.send(s, { t: 'plan', plan });
-        await this.sendSnapshot(s);
+        if (plan !== 'pro') this.refuse(s);
       }),
     );
   }
@@ -195,24 +183,23 @@ export class Gateway {
       userId = typeof msg.token === 'string' ? await this.verify(msg.token) : null;
       if (!userId) return s.ws.close(CLOSE_AUTH, 'invalid token');
     }
-    let plan: Plan = 'free';
-    if (userId) {
-      try {
-        plan = await this.deps.planFor(userId);
-      } catch (err) {
-        this.log(`planFor ${userId} failed, treating as free: ${errMsg(err)}`);
-      }
-    }
     s.userId = userId;
-    s.plan = plan;
-    s.admin = userId !== null && this.deps.adminIds.has(userId);
-    if (userId === null && this.localViewer) {
-      // The web has no admin hint for a guest socket, so 'pro' is what tells the dashboard to show the full view.
-      s.admin = true;
-      s.plan = plan = 'pro';
-    }
     s.ready = false;
-    this.send(s, { t: 'plan', plan });
+    s.admin = (userId !== null && this.deps.adminIds.has(userId)) || (userId === null && this.localViewer);
+    if (s.admin) {
+      // Admins (and the dev-only local viewer) need no subscription; 'pro' tells the dashboard to show the full view.
+      s.plan = 'pro';
+    } else {
+      if (!userId) return this.refuse(s);
+      try {
+        s.plan = await this.deps.planFor(userId);
+      } catch (err) {
+        this.log(`planFor ${userId} failed: ${errMsg(err)}`);
+        return s.ws.close(CLOSE_PLAN_LOOKUP_FAILED, 'plan lookup failed');
+      }
+      if (s.plan !== 'pro') return this.refuse(s);
+    }
+    this.send(s, { t: 'plan', plan: 'pro' });
     await this.sendSnapshot(s);
   }
 
@@ -226,22 +213,20 @@ export class Gateway {
     }
   }
 
+  /** No active subscription: say so, then close with 4402. The socket never goes live. */
+  private refuse(s: Sock): void {
+    s.ready = false;
+    this.send(s, { t: 'plan', plan: 'none' });
+    s.ws.close(CLOSE_SUBSCRIPTION_REQUIRED, 'subscription required');
+  }
+
   private async sendSnapshot(s: Sock): Promise<void> {
     try {
-      const free = isFree(s);
-      const results = await this.deps.recentResults({
-        limit: RESULTS_LIMIT,
-        publicOnly: !s.admin,
-        ...(free ? { publishedBeforeSec: this.nowSec() - config.freeDelaySec } : {}),
-      });
+      const results = await this.deps.recentResults({ limit: RESULTS_LIMIT, publicOnly: !s.admin });
       // In-memory state is read after the only await, and the socket goes live in the same
       // synchronous step, so no live message can fall between the snapshot and going live.
-      const now = this.nowSec();
       const st = this.deps.snapshotState();
-      // Free sockets never get events live, so a snapshot does not carry them either.
-      const calls = st.calls
-        .filter((c) => s.admin || (c.public && (!free || c.call.publishedSec <= now - config.freeDelaySec)))
-        .map((c) => (free ? { ...c, events: [] } : c));
+      const calls = st.calls.filter((c) => s.admin || c.public);
       for (const c of st.calls) this.calls.set(c.call.id, { publishedSec: c.call.publishedSec, public: c.public });
       this.send(s, {
         t: 'snapshot', windows: st.windows, calls, bars1s: st.bars1s, bars1m: st.bars1m, results, healthy: st.healthy,
@@ -266,7 +251,6 @@ export class Gateway {
         this.calls.set(msg.call.id, info);
         this.prune();
         this.broadcast(msg, (s) => s.admin || (info.public && s.plan === 'pro'));
-        if (info.public) this.hold(info, msg);
         return;
       }
       case 'event':
@@ -291,14 +275,6 @@ export class Gateway {
     }
     const pub = info.public;
     this.broadcast(msg, (s) => s.admin || (pub && s.plan === 'pro'));
-    if (msg.t === 'result' && pub) this.hold(info, msg);
-  }
-
-  /** Queues a message for free sockets until the call is freeDelaySec old. */
-  private hold(info: CallInfo, msg: LiveMessage): void {
-    const releaseSec = info.publishedSec + config.freeDelaySec;
-    if (releaseSec <= this.nowSec()) return this.broadcast(msg, (s) => isFree(s));
-    this.delayed.push({ releaseSec, msg });
   }
 
   /** Forgets calls older than a day (their results have long been routed). */
@@ -316,7 +292,7 @@ export class Gateway {
     }
   }
 
-  private send(s: Sock, msg: ServerMessage): void {
+  private send(s: Sock, msg: OutMessage): void {
     this.sendText(s, JSON.stringify(msg));
   }
 
@@ -331,6 +307,3 @@ export class Gateway {
   }
 }
 
-function isFree(s: Sock): boolean {
-  return !s.admin && s.plan !== 'pro';
-}

@@ -48,7 +48,7 @@ export default function TermsPage() {
         <h2>5. Accounts and plans</h2>
         <ul>
           <li>You need to be at least 18 (or the age of majority where you live) to use DexUp.</li>
-          <li>Free accounts see callouts 15 minutes after they are posted. Pro accounts see them live.</li>
+          <li>DexUp is a paid subscription. Live callouts are for active Pro subscribers. The settled track record is public.</li>
           <li>Pro renews automatically each month or year until you cancel from your account. Cancelling stops the next renewal; access continues until the end of the period you paid for.</li>
           <li>Prices are shown at checkout and may change for future periods with notice.</li>
         </ul>

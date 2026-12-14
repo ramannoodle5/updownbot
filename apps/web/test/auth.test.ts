@@ -148,7 +148,8 @@ describe('POST /api/checkout', () => {
     const res = await POST(form('pro_monthly'));
     expect(res.status).toBe(303);
     expect(new URL(res.headers.get('location')!).pathname).toBe('/login');
-    expect(new URL(res.headers.get('location')!).searchParams.get('next')).toBe('/pricing');
+    // After signing in, the user lands straight in checkout for the plan they picked.
+    expect(new URL(res.headers.get('location')!).searchParams.get('next')).toBe('/api/checkout?plan=pro_monthly');
   });
 
   it('signed in → 303 to the provider checkout URL', async () => {
@@ -211,5 +212,58 @@ describe('siteUrl', () => {
     expect(siteHost()).toBe('dexup.app');
     if (saved === undefined) delete process.env.NEXT_PUBLIC_SITE_URL;
     else process.env.NEXT_PUBLIC_SITE_URL = saved;
+  });
+});
+
+describe('GET /api/checkout?plan= (the post-login hop straight into checkout)', () => {
+  const get = (q: string) => new Request(`http://localhost:3000/api/checkout${q}`);
+  const withSession = (session: { userId: string | null; plan: 'free' | 'pro'; isAdmin: boolean }, checkoutUrl = vi.fn().mockResolvedValue('https://checkout.stripe.test/s')) => {
+    vi.doMock('../src/lib/auth', () => ({ getSessionPlan: async () => session }));
+    vi.doMock('../src/lib/payments', async (orig) => ({
+      ...(await orig<typeof import('../src/lib/payments')>()),
+      getPaymentProvider: () => ({ checkoutUrl }),
+    }));
+    return checkoutUrl;
+  };
+
+  it('signed in, not subscribed → 303 to Stripe Checkout for that plan', async () => {
+    const checkoutUrl = withSession({ userId: 'u-1', plan: 'free', isAdmin: false });
+    const { GET } = await import('../src/app/api/checkout/route');
+    const res = await GET(get('?plan=pro_yearly'));
+    expect(res.status).toBe(303);
+    expect(res.headers.get('location')).toBe('https://checkout.stripe.test/s');
+    expect(checkoutUrl).toHaveBeenCalledWith('u-1', 'pro_yearly');
+  });
+
+  it('founding is a valid plan key', async () => {
+    const checkoutUrl = withSession({ userId: 'u-1', plan: 'free', isAdmin: false });
+    const { GET } = await import('../src/app/api/checkout/route');
+    expect((await GET(get('?plan=founding'))).status).toBe(303);
+    expect(checkoutUrl).toHaveBeenCalledWith('u-1', 'founding');
+  });
+
+  it('signed out → login, coming back to the same checkout', async () => {
+    withSession({ userId: null, plan: 'free', isAdmin: false });
+    const { GET } = await import('../src/app/api/checkout/route');
+    const loc = new URL((await GET(get('?plan=pro_monthly'))).headers.get('location')!);
+    expect(loc.pathname).toBe('/login');
+    expect(loc.searchParams.get('next')).toBe('/api/checkout?plan=pro_monthly');
+  });
+
+  it('already Pro → account (no second subscription); unknown plan → pricing', async () => {
+    const checkoutUrl = withSession({ userId: 'u-1', plan: 'pro', isAdmin: false });
+    const { GET } = await import('../src/app/api/checkout/route');
+    expect(new URL((await GET(get('?plan=pro_monthly'))).headers.get('location')!).pathname).toBe('/account');
+    expect(new URL((await GET(get('?plan=lifetime'))).headers.get('location')!).pathname).toBe('/pricing');
+    expect(checkoutUrl).not.toHaveBeenCalled();
+  });
+});
+
+describe('isPriceKey', () => {
+  it('accepts the three plan keys only', async () => {
+    const { isPriceKey, PRICE_KEYS } = await import('../src/lib/payments/provider');
+    expect(PRICE_KEYS).toEqual(['pro_monthly', 'pro_yearly', 'founding']);
+    expect(isPriceKey('founding')).toBe(true);
+    expect(isPriceKey('free')).toBe(false);
   });
 });

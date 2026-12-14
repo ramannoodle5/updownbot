@@ -40,7 +40,7 @@ function provider(overrides: Partial<StripeDeps> = {}) {
   return createStripeProvider(() => ({
     stripe,
     webhookSecret: SECRET,
-    prices: { pro_monthly: 'price_month', pro_yearly: 'price_year' },
+    prices: { pro_monthly: 'price_month', pro_yearly: 'price_year', founding: undefined },
     siteUrl: 'https://dexup.test',
     customerIdFor: async () => null,
     ...overrides,
@@ -164,7 +164,7 @@ describe('stripe provider checkout and portal', () => {
   });
 
   it('checkoutUrl fails clearly when the price is not configured', async () => {
-    const p = provider({ prices: { pro_monthly: undefined, pro_yearly: undefined } });
+    const p = provider({ prices: { pro_monthly: undefined, pro_yearly: undefined, founding: undefined } });
     await expect(p.checkoutUrl('u-1', 'pro_monthly')).rejects.toThrow(/STRIPE_PRICE_PRO_MONTHLY/);
   });
 

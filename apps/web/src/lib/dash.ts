@@ -1,7 +1,6 @@
 import type { Direction } from '@dexup/core';
 import type { ResultSummary } from '../../../engine/src/bus.ts';
-import type { Plan } from '../../../engine/src/bus.ts';
-import type { LiveStatus, ScanMessage } from './live';
+import type { LivePlan, LiveStatus, ScanMessage } from './live';
 
 const floorCents = (price: number) => Math.floor(price * 100 + 1e-9);
 
@@ -25,19 +24,24 @@ export function askFor(scan: ScanMessage | null, direction: Direction, nowMs: nu
   return typeof ask === 'number' && Number.isFinite(ask) ? ask : null;
 }
 
-export type PanelMode = 'connecting' | 'call' | 'upgrade' | 'paper' | 'scanning';
+export type PanelMode = 'connecting' | 'call' | 'ended' | 'paper' | 'scanning';
 
-/** What the right-hand panel shows. Nothing is decided before the gateway states the plan. */
-export function panelMode(o: { plan: Plan | null; isAdmin: boolean; hasCall: boolean; paper: boolean }): PanelMode {
+/**
+ * What the right-hand panel shows. Nothing is decided before the gateway states the plan.
+ * DexUp is paid only: a socket without Pro (plan 'none') only ever sees the "ended" panel.
+ */
+export function panelMode(o: { plan: LivePlan | null; isAdmin: boolean; hasCall: boolean; paper: boolean }): PanelMode {
   if (o.plan === null) return 'connecting';
+  if (o.plan === 'none') return 'ended';
+  if (o.isAdmin) return o.hasCall ? 'call' : 'scanning';
+  if (o.plan !== 'pro') return 'ended';
   if (o.hasCall) return 'call';
-  if (o.isAdmin) return 'scanning';
-  if (o.plan !== 'pro') return 'upgrade';
   return o.paper ? 'paper' : 'scanning';
 }
 
 /** The header's status dot: neutral until feed health is known. */
 export function liveDot(status: LiveStatus, healthy: boolean | null): { label: string; tone: 'neutral' | 'live' | 'bad' } {
+  if (status === 'refused') return { label: 'subscription required', tone: 'bad' };
   if (status === 'reconnecting') return { label: 'Reconnecting…', tone: 'bad' };
   if (status === 'connecting' || healthy === null) return { label: 'Connecting…', tone: 'neutral' };
   return healthy ? { label: 'live', tone: 'live' } : { label: 'data paused', tone: 'bad' };

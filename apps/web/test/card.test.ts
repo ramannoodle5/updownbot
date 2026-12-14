@@ -81,7 +81,7 @@ describe.skipIf(!process.env.DATABASE_URL)('GET /api/card/[id] (db)', () => {
       callRow({ id: 'settled' }),
       callRow({ id: 'pending', outcome: null, pnlUsd: null, resolvedAt: null }),
       callRow({ id: 'hidden', public: false }),
-      callRow({ id: 'fresh', publishedAt: new Date(Date.now() - 5 * 60_000) }),
+      callRow({ id: 'fresh', publishedAt: new Date(Date.now() - 60_000) }), // window still open
     ]);
   });
   afterAll(() => db?.close());

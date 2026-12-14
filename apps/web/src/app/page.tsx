@@ -14,7 +14,7 @@ import { Disclaimer } from '../components/ui/Disclaimer';
 import { publicStatRows, recentPublicCalls } from '../lib/queries/public';
 import { recentBars } from '../lib/queries/market';
 import { getDb } from '../lib/db/client';
-import { getPlanPrices } from '../lib/payments/planPrices';
+import { foundingOffered, getPlanPrices } from '../lib/payments/planPrices';
 import { summarize } from '../lib/stats';
 
 export default async function Home() {
@@ -79,8 +79,8 @@ export default async function Home() {
         </div>
       </Section>
 
-      <Section id="pricing" eyebrow="Pricing" title="Free to watch. Pro to act.">
-        <PlanCards prices={prices} teaser />
+      <Section id="pricing" eyebrow="Pricing" title="One plan. Every call, live.">
+        <PlanCards prices={prices} teaser founding={foundingOffered()} />
       </Section>
 
       <Section id="faq" eyebrow="Questions" title="Plain answers">
@@ -115,8 +115,8 @@ function Hero() {
             posts it when Polymarket’s price is worth paying.
           </p>
           <div className="mt-8 flex flex-wrap gap-3">
-            <Button href="/results" size="lg">See every call</Button>
-            <Button href="/pricing" size="lg" variant="secondary">Get live calls</Button>
+            <Button href="/results" size="lg" variant="secondary">See the track record</Button>
+            <Button href="/pricing" size="lg">Get DexUp Pro</Button>
           </div>
           <p className="mt-6 text-sm text-muted">
             One call per market window, never switched. Every call is on the public record.
@@ -128,7 +128,7 @@ function Hero() {
               <span className="size-2 rounded-full bg-accent-bright animate-pulse-dot" aria-hidden="true" />
               BTC · last hour
             </div>
-            <span className="text-xs text-muted">Calls shown 15 min late on Free</span>
+            <span className="text-xs text-muted">Settled calls only. Live calls are for Pro</span>
           </div>
           <Suspense fallback={<div className="aspect-[640/240] w-full animate-pulse bg-surface-2/40" />}>
             <HeroLive />
@@ -236,5 +236,9 @@ const FAQ = [
   {
     q: 'Does DexUp trade for me?',
     a: 'No. DexUp only publishes callouts. You decide whether to act, on your own Polymarket account, where that is legal for you.',
+  },
+  {
+    q: 'How much does it cost?',
+    a: 'DexUp Pro is a paid subscription, monthly or yearly; the current prices are on the pricing page. Live calls are for members only, and every settled call stays on the public track record so you can judge it first.',
   },
 ];

@@ -1,7 +1,7 @@
 import { resample, type Bar, type MarketKind, type MarketWindow, type PublishedCall } from '@dexup/core';
 import { useEffect, useMemo, useReducer, useState } from 'react';
 import type { LiveMessage, Plan, ResultSummary, ServerMessage, WindowInfo } from '../../../engine/src/bus.ts';
-import { LiveConnection, type LiveStatus } from './liveSocket';
+import { LiveConnection, type GatewayMessage, type LiveStatus } from './liveSocket';
 import { createSupabaseBrowser } from './supabase/client';
 
 export type { LiveStatus } from './liveSocket';
@@ -11,9 +11,11 @@ export type Outcome = ResultSummary['outcome'];
 /** A scan, with the time this tab received it (epoch ms) so a stale Polymarket price can be hidden. */
 export type ScanMessage = Extract<LiveMessage, { t: 'scan' }> & { receivedMs?: number };
 /** What the reducer takes: a gateway message (scans stamped on receipt). */
-export type LiveAction = ServerMessage | ScanMessage;
+export type LiveAction = GatewayMessage | ScanMessage;
+/** The gateway's plan for this socket. `none`: no active subscription (the socket is then closed). */
+export type LivePlan = Plan | 'none';
 
-/** A callout the socket sent (live for Pro, 15 minutes late for free), with its outcome once known. */
+/** A callout the socket sent (live, subscribers and admins only), with its outcome once known. */
 export interface CallState {
   call: PublishedCall;
   public: boolean;
@@ -29,7 +31,7 @@ export interface LiveEvent {
 /** Everything the gateway has told this tab, for both markets. */
 export interface LiveState {
   /** Plan the gateway applied to this socket; null until it says. */
-  plan: Plan | null;
+  plan: LivePlan | null;
   /** A snapshot has arrived. */
   ready: boolean;
   windows: Partial<Record<MarketKind, WindowInfo>>;
@@ -183,7 +185,7 @@ export function reduceLive(s: LiveState, msg: LiveAction): LiveState {
 
 /** One market's slice of the live state, as the dashboard reads it. */
 export interface LiveView {
-  plan: Plan | null;
+  plan: LivePlan | null;
   ready: boolean;
   healthy: boolean | null;
   window: MarketWindow | null;
@@ -224,7 +226,7 @@ export function selectLive(s: LiveState, kind: MarketKind): LiveView {
   };
 }
 
-/** The signed-in user's Supabase access token, or null (anonymous: free feed). */
+/** The signed-in user's Supabase access token, or null (the gateway refuses anonymous sockets unless LOCAL_VIEWER=admin). */
 async function accessToken(): Promise<string | null> {
   const sb = createSupabaseBrowser();
   if (!sb) return null;
@@ -234,7 +236,7 @@ async function accessToken(): Promise<string | null> {
 
 export interface LiveHook extends LiveView {
   status: LiveStatus;
-  /** The gateway refused the sign-in token repeatedly; the tab fell back to the free feed. */
+  /** The gateway refused the sign-in token repeatedly (the tab keeps retrying it). */
   authFailed: boolean;
   /** Ids of callouts that arrived live on this socket (not from a snapshot), newest last. */
   freshCallIds: string[];

@@ -8,7 +8,7 @@ const PAD = 18;
 
 /**
  * Server-rendered BTC line for the landing hero (the last hour of real 1-minute closes, the same
- * candles /api/bars serves) with delayed callout markers. No data yet: an honest empty state, never
+ * candles /api/bars serves) with settled callout markers. No data yet: an honest empty state, never
  * a made-up line. The full interactive chart lives on the dashboard.
  */
 export function HeroChart({ bars, calls }: { bars: MiniBar[]; calls: PublicCall[] }) {
@@ -34,7 +34,7 @@ export function HeroChart({ bars, calls }: { bars: MiniBar[]; calls: PublicCall[
 
   return (
     <div className="relative">
-      <svg viewBox={`0 0 ${W} ${H}`} className="h-auto w-full" role="img" aria-label="Bitcoin price, last hour, with delayed callouts">
+      <svg viewBox={`0 0 ${W} ${H}`} className="h-auto w-full" role="img" aria-label="Bitcoin price, last hour, with settled callouts">
         <defs>
           <linearGradient id="hc-fill" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" style={{ stopColor: 'var(--color-accent)', stopOpacity: 0.16 }} />

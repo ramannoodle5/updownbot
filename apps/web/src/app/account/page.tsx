@@ -44,7 +44,7 @@ async function AccountPanel() {
             <p className="text-sm text-muted">Signed in as</p>
             <p className="mt-1 text-lg font-semibold text-text">{viewer.email ?? 'your account'}</p>
           </div>
-          <Badge tone={pro ? 'accent' : 'neutral'} className="px-3 py-1 text-sm">{pro ? 'Pro' : 'Free'}</Badge>
+          <Badge tone={pro ? 'accent' : 'neutral'} className="px-3 py-1 text-sm">{pro ? 'Pro' : 'No active plan'}</Badge>
         </div>
         <div className="mt-6 border-t border-border pt-6 text-sm leading-relaxed text-muted">
           {pro ? (
@@ -54,7 +54,10 @@ async function AccountPanel() {
             </p>
           ) : (
             <p>
-              On the free plan, callouts show up 15 minutes after they are posted. The full track record is always free.
+              {profile?.stripeCustomerId || profile?.planUntil
+                ? 'Your subscription has ended. Renew to get live callouts again.'
+                : 'You do not have a subscription yet. Live callouts are for DexUp Pro members.'}{' '}
+              The settled track record stays public.
             </p>
           )}
         </div>
@@ -64,7 +67,7 @@ async function AccountPanel() {
               <button type="submit" className={buttonClass('secondary')}>Manage billing</button>
             </form>
           ) : null}
-          {!pro ? <Button href="/pricing">Upgrade to Pro</Button> : <Button href="/app">Open the app</Button>}
+          {!pro ? <Button href="/pricing">{profile?.stripeCustomerId || profile?.planUntil ? 'Renew' : 'Get DexUp Pro'}</Button> : <Button href="/app">Open the app</Button>}
         </div>
       </Card>
       <form action="/auth/signout" method="post">

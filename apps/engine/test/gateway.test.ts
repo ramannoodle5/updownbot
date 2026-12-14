@@ -3,13 +3,14 @@ import { SignJWT } from 'jose';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
 import { Bus, type ActiveCall, type Plan, type ResultSummary, type ServerMessage } from '../src/bus.ts';
-import { AUTH_TIMEOUT_MS, Gateway, MAX_PAYLOAD_BYTES, RECHECK_MS } from '../src/gateway.ts';
+import { AUTH_TIMEOUT_MS, CLOSE_SUBSCRIPTION_REQUIRED, Gateway, MAX_PAYLOAD_BYTES, RECHECK_MS } from '../src/gateway.ts';
 
 const SECRET = 'test-secret-at-least-32-bytes-long!!';
 const NOW = 1_800_000_000;
 const PRO = '11111111-1111-1111-1111-111111111111';
 const FREE = '22222222-2222-2222-2222-222222222222';
 const ADMIN = '33333333-3333-3333-3333-333333333333';
+const BROKEN = '44444444-4444-4444-4444-444444444444';
 
 const token = (sub: string, secret = SECRET) =>
   new SignJWT({ role: 'authenticated' })
@@ -79,7 +80,10 @@ function setup(opts: { authTimeoutMs?: number; publicMode?: boolean; localViewer
     publicMode: opts.publicMode ?? true,
     adminIds: new Set([ADMIN]),
     localViewer: opts.localViewer,
-    planFor: async (id) => plans.get(id) ?? 'free',
+    planFor: async (id) => {
+      if (id === BROKEN) throw new Error('db down');
+      return plans.get(id) ?? 'free';
+    },
     snapshotState: () => ({
       windows: [
         { window: w5, priceToBeat: 100_000, priceToBeatEst: true },
@@ -100,7 +104,7 @@ function setup(opts: { authTimeoutMs?: number; publicMode?: boolean; localViewer
     authTimeoutMs: opts.authTimeoutMs,
     log: () => {},
   });
-  const connect = async (auth?: string | null): Promise<Client> => {
+  const connect = async (auth?: string | null, expect: 'snapshot' | 'close' = 'snapshot'): Promise<Client> => {
     const port = await gw!.start();
     const ws = new WebSocket(`ws://127.0.0.1:${port}/live`);
     clients.push(ws);
@@ -120,7 +124,8 @@ function setup(opts: { authTimeoutMs?: number; publicMode?: boolean; localViewer
     await new Promise((r, j) => ws.once('open', r).once('error', j));
     if (auth !== undefined) {
       ws.send(JSON.stringify({ op: 'auth', token: auth }));
-      await c.waitFor('snapshot');
+      if (expect === 'snapshot') await c.waitFor('snapshot');
+      else await until(() => c.closed !== null);
     }
     return c;
   };
@@ -137,8 +142,8 @@ function setup(opts: { authTimeoutMs?: number; publicMode?: boolean; localViewer
   };
 }
 
-describe('Gateway', () => {
-  it('snapshot on connect', async () => {
+describe('Gateway (paid only: no free tier, no delayed feed)', () => {
+  it('snapshot on connect for a Pro subscriber', async () => {
     const s = setup();
     const pro = await s.connect(await token(PRO));
     expect(pro.msgs[0]).toEqual({ t: 'plan', plan: 'pro' });
@@ -151,76 +156,73 @@ describe('Gateway', () => {
     expect(snap.bars1m).toHaveLength(300);
     expect(snap.results.map((r) => r.id)).toEqual(['old-win']);
     expect(s.resultQueries.at(-1)).toEqual({ limit: 20, publicOnly: true });
-
-    // Free and anonymous sockets: the active call is too recent; results only from 15+ min ago.
-    for (const auth of [await token(FREE), null]) {
-      const free = await s.connect(auth);
-      expect(free.msgs[0]).toEqual({ t: 'plan', plan: 'free' });
-      expect((await free.waitFor('snapshot')).calls).toEqual([]);
-      expect(s.resultQueries.at(-1)).toEqual({ limit: 20, publicOnly: true, publishedBeforeSec: NOW - 900 });
-    }
   });
 
-  it('pro gets live callout; free does not get live callout but gets it after 900s', async () => {
+  it('a signed-in user without Pro gets {t:plan, plan:none} and is closed with 4402', async () => {
+    expect(CLOSE_SUBSCRIPTION_REQUIRED).toBe(4402);
+    const s = setup();
+    const free = await s.connect(await token(FREE), 'close');
+    expect(free.msgs).toEqual([{ t: 'plan', plan: 'none' }]);
+    expect(free.closed!.code).toBe(4402);
+    expect(s.resultQueries).toEqual([]); // no snapshot was built
+  });
+
+  it('an anonymous socket gets plan none and is closed with 4402 (no free feed)', async () => {
+    const s = setup();
+    const anon = await s.connect(null, 'close');
+    expect(anon.msgs).toEqual([{ t: 'plan', plan: 'none' }]);
+    expect(anon.closed!.code).toBe(4402);
+  });
+
+  it('refused sockets never receive bars, windows or health', async () => {
     const s = setup();
     const pro = await s.connect(await token(PRO));
-    const free = await s.connect(await token(FREE));
+    const free = await s.connect(await token(FREE), 'close');
+    s.bus.publish({ t: 'bar', kind: '1s', bar: bar(NOW) });
+    await s.settle(pro);
+    expect(free.msgs.map((m) => m.t)).toEqual(['plan']);
+  });
+
+  it('a plan lookup failure closes with 1011 (retryable), not 4402', async () => {
+    const s = setup();
+    const broken = await s.connect(await token(BROKEN), 'close');
+    expect(broken.closed!.code).toBe(1011);
+    expect(broken.msgs).toEqual([]);
+  });
+
+  it('pro gets callout, scan, event, bar and result live', async () => {
+    const s = setup();
+    const pro = await s.connect(await token(PRO));
     const c = call('c1', NOW);
     s.bus.publish({ t: 'callout', call: c, public: true });
     s.bus.publish({ t: 'scan', kind: '5m', agree: 20, total: 31, direction: 'UP', grade: 'A', askUp: 0.55, askDown: 0.47 });
     s.bus.publish({ t: 'event', callId: 'c1', type: 'WARNING', value: 0.4 });
     s.bus.publish({ t: 'bar', kind: '1s', bar: bar(NOW) });
-    await s.settle(pro, free);
+    s.bus.publish({ t: 'result', callId: 'c1', outcome: 'WIN' });
+    await s.settle(pro);
     expect(pro.of('callout')).toEqual([{ t: 'callout', call: c, public: true }]);
     expect(pro.of('scan')).toHaveLength(1);
     expect(pro.of('event')).toHaveLength(1);
-    expect(free.of('callout')).toEqual([]);
-    expect(free.of('scan')).toEqual([]);
-    expect(free.of('event')).toEqual([]);
-    expect(free.of('bar')).toHaveLength(1);
-
-    // The result arrives before the 15 minutes are up: pro live, free held.
-    s.bus.publish({ t: 'result', callId: 'c1', outcome: 'WIN' });
-    await s.settle(pro, free);
-    expect(pro.of('result')).toHaveLength(1);
-    expect(free.of('result')).toEqual([]);
-
-    s.setNow(NOW + 899);
-    gw!.releaseDue();
-    await s.settle(pro, free);
-    expect(free.of('callout')).toEqual([]);
-
-    s.setNow(NOW + 900);
-    gw!.releaseDue();
-    await free.waitFor('callout');
-    await free.waitFor('result');
-    expect(free.of('callout')).toEqual([{ t: 'callout', call: c, public: true }]);
-    expect(free.of('result')).toEqual([{ t: 'result', callId: 'c1', outcome: 'WIN' }]);
-    await s.settle(pro, free);
-    expect(pro.of('callout')).toHaveLength(1); // pro is not sent the delayed copy
+    expect(pro.of('bar')).toHaveLength(1);
+    expect(pro.of('result')).toEqual([{ t: 'result', callId: 'c1', outcome: 'WIN' }]);
   });
 
-  it('paper-mode callout reaches admin only', async () => {
+  it('paper-mode callout reaches admin only (an admin needs no subscription)', async () => {
     const s = setup();
-    const admin = await s.connect(await token(ADMIN));
+    const admin = await s.connect(await token(ADMIN)); // ADMIN's profile plan is 'free'
     const pro = await s.connect(await token(PRO));
-    const free = await s.connect(await token(FREE));
+    expect(admin.msgs[0]).toEqual({ t: 'plan', plan: 'pro' });
     const c = call('paper', NOW);
     s.bus.publish({ t: 'callout', call: c, public: false });
     s.bus.publish({ t: 'event', callId: 'paper', type: 'LOCK_IN', value: 0.91 });
     s.bus.publish({ t: 'result', callId: 'paper', outcome: 'LOSS' });
-    await s.settle(admin, pro, free);
+    await s.settle(admin, pro);
     expect(admin.of('callout')).toEqual([{ t: 'callout', call: c, public: false }]);
     expect(admin.of('event')).toHaveLength(1);
     expect(admin.of('result')).toHaveLength(1);
-    s.setNow(NOW + 10_000);
-    gw!.releaseDue();
-    await s.settle(admin, pro, free);
-    for (const c2 of [pro, free]) {
-      expect(c2.of('callout')).toEqual([]);
-      expect(c2.of('event')).toEqual([]);
-      expect(c2.of('result')).toEqual([]);
-    }
+    expect(pro.of('callout')).toEqual([]);
+    expect(pro.of('event')).toEqual([]);
+    expect(pro.of('result')).toEqual([]);
     // Admin snapshots ask for every result, public or not.
     await s.connect(await token(ADMIN));
     expect(s.resultQueries.at(-1)).toEqual({ limit: 20, publicOnly: false });
@@ -230,83 +232,74 @@ describe('Gateway', () => {
     const s = setup();
     s.known.set('older', { publishedSec: NOW - 100, public: true });
     const pro = await s.connect(await token(PRO));
-    const free = await s.connect(await token(FREE));
+    const admin = await s.connect(await token(ADMIN));
     s.bus.publish({ t: 'result', callId: 'older', outcome: 'LOSS' });
     s.bus.publish({ t: 'result', callId: 'unknown', outcome: 'WIN' });
-    await pro.waitFor('result');
-    await s.settle(pro, free);
+    await s.settle(pro, admin);
     expect(pro.of('result').map((m) => m.callId)).toEqual(['older']);
-    s.setNow(NOW + 800);
-    gw!.releaseDue();
-    await free.waitFor('result');
-    expect(free.of('result').map((m) => m.callId)).toEqual(['older']);
+    expect(admin.of('result').map((m) => m.callId)).toEqual(['older', 'unknown']);
   });
 
-  it('downgrade on lapse', async () => {
+  it('lapse: a recheck that finds no Pro sends plan none and closes with 4402', async () => {
     const s = setup();
     expect(RECHECK_MS).toBe(60_000);
     const pro = await s.connect(await token(PRO));
+    await gw!.recheckPlans(); // no change → no message
+    await s.settle(pro);
+    expect(pro.of('plan')).toHaveLength(1);
     s.plans.set(PRO, 'free');
     await gw!.recheckPlans();
-    await pro.waitFor('plan', (m) => m.plan === 'free');
-    expect(pro.of('snapshot')).toHaveLength(2); // a fresh snapshot follows the plan change
-    s.bus.publish({ t: 'callout', call: call('after', NOW), public: true });
-    s.bus.publish({ t: 'scan', kind: '5m', agree: 20, total: 31, direction: 'UP', grade: 'A', askUp: 0.55, askDown: 0.47 });
-    await s.settle(pro);
-    expect(pro.of('callout')).toEqual([]);
-    expect(pro.of('scan')).toEqual([]);
-    // No change → no message.
+    await until(() => pro.closed !== null);
+    expect(pro.of('plan').at(-1)).toEqual({ t: 'plan', plan: 'none' });
+    expect(pro.closed!.code).toBe(4402);
+  });
+
+  it('an admin without a subscription is never closed by the recheck', async () => {
+    const s = setup();
+    const admin = await s.connect(await token(ADMIN));
     await gw!.recheckPlans();
-    await s.settle(pro);
-    expect(pro.of('plan')).toHaveLength(2);
+    await s.settle(admin);
+    expect(admin.closed).toBeNull();
+    expect(admin.of('plan')).toHaveLength(1);
   });
 
   it('snapshot carries feed health', async () => {
     const s = setup();
     s.health.healthy = false;
-    const free = await s.connect(null);
-    expect((await free.waitFor('snapshot')).healthy).toBe(false);
+    const pro = await s.connect(await token(PRO));
+    expect((await pro.waitFor('snapshot')).healthy).toBe(false);
   });
 
-  it('snapshot: recently ended calls are gated like active ones; free sockets get no events', async () => {
+  it('snapshot: recently ended calls are gated like active ones, with their events', async () => {
     const s = setup();
     const w0 = { kind: '5m' as const, start: NOW - 1260, end: NOW - 960, slug: `btc-updown-5m-${NOW - 1260}` };
-    const ended = call(w0.slug, NOW - 1250, w0); // ended, unresolved, published 1250 s ago (past the free delay)
+    const ended = call(w0.slug, NOW - 1250, w0);
     const paper = call('paper-ended', NOW - 1250, { ...w0, slug: 'paper-ended' });
     s.activeCalls.push(
       { call: ended, public: true, events: [{ type: 'LOCK_IN', value: 0.93, ts: NOW - 1000 }] },
       { call: paper, public: false, events: [] },
     );
     const pro = await s.connect(await token(PRO));
-    const free = await s.connect(await token(FREE));
     const admin = await s.connect(await token(ADMIN));
     const ids = (c: Client) => c.of('snapshot')[0]!.calls.map((x) => x.call.id);
     expect(ids(pro)).toEqual([s.activeCall.id, ended.id]);
-    expect(ids(free)).toEqual([ended.id]); // the active call is too recent for free
     expect(ids(admin)).toEqual([s.activeCall.id, ended.id, paper.id]);
     expect(pro.of('snapshot')[0]!.calls[1]!.events).toEqual([{ type: 'LOCK_IN', value: 0.93, ts: NOW - 1000 }]);
-    expect(free.of('snapshot')[0]!.calls[0]!.events).toEqual([]);
-    // Their results now reach the browser like any other known call.
     s.bus.publish({ t: 'result', callId: ended.id, outcome: 'WIN' });
-    await s.settle(pro, free);
+    await s.settle(pro);
     expect(pro.of('result')).toEqual([{ t: 'result', callId: ended.id, outcome: 'WIN' }]);
-    expect(free.of('result')).toEqual([{ t: 'result', callId: ended.id, outcome: 'WIN' }]);
   });
 
-  it('pro scan includes asks; free scan absent', async () => {
+  it('pro scan includes asks', async () => {
     const s = setup();
     const pro = await s.connect(await token(PRO));
-    const free = await s.connect(await token(FREE));
-    const anon = await s.connect(null);
     s.bus.publish({ t: 'scan', kind: '15m', agree: 18, total: 31, direction: 'DOWN', grade: 'B', askUp: 0.41, askDown: 0.6 });
     s.bus.publish({ t: 'scan', kind: '5m', agree: 12, total: 31, direction: 'UP', grade: 'C', askUp: null, askDown: null });
-    await s.settle(pro, free, anon);
+    await s.settle(pro);
     expect(pro.of('scan')).toEqual([
       { t: 'scan', kind: '15m', agree: 18, total: 31, direction: 'DOWN', grade: 'B', askUp: 0.41, askDown: 0.6 },
       { t: 'scan', kind: '5m', agree: 12, total: 31, direction: 'UP', grade: 'C', askUp: null, askDown: null },
     ]);
-    expect(free.of('scan')).toEqual([]);
-    expect(anon.of('scan')).toEqual([]);
   });
 
   it('paper mode: scan goes to admins only', async () => {
@@ -335,14 +328,11 @@ describe('Gateway', () => {
       expect(anon.of('scan')).toHaveLength(1);
     });
 
-    it('without it an anonymous socket gets neither', async () => {
+    it('without it an anonymous socket is refused (4402)', async () => {
       const s = setup({ publicMode: false });
-      const anon = await s.connect(null);
-      publishBoth(s);
-      await s.settle(anon);
-      expect(anon.of('plan')).toEqual([{ t: 'plan', plan: 'free' }]);
-      expect(anon.of('callout')).toEqual([]);
-      expect(anon.of('scan')).toEqual([]);
+      const anon = await s.connect(null, 'close');
+      expect(anon.msgs).toEqual([{ t: 'plan', plan: 'none' }]);
+      expect(anon.closed!.code).toBe(4402);
     });
 
     it('is ignored when NODE_ENV=production', async () => {
@@ -350,12 +340,9 @@ describe('Gateway', () => {
       process.env.NODE_ENV = 'production';
       try {
         const s = setup({ publicMode: false, localViewer: 'admin' });
-        const anon = await s.connect(null);
-        publishBoth(s);
-        await s.settle(anon);
-        expect(anon.of('plan')).toEqual([{ t: 'plan', plan: 'free' }]);
-        expect(anon.of('callout')).toEqual([]);
-        expect(anon.of('scan')).toEqual([]);
+        const anon = await s.connect(null, 'close');
+        expect(anon.msgs).toEqual([{ t: 'plan', plan: 'none' }]);
+        expect(anon.closed!.code).toBe(4402);
       } finally {
         if (prev === undefined) delete process.env.NODE_ENV;
         else process.env.NODE_ENV = prev;
