@@ -1,6 +1,6 @@
-import type { Direction } from '@dexup/core';
+import type { Direction, MarketKind, MarketWindow } from '@dexup/core';
 import type { ResultSummary } from '../../../engine/src/bus.ts';
-import type { LivePlan, LiveStatus, ScanMessage } from './live';
+import type { CallState, LivePlan, LiveStatus, ScanMessage } from './live';
 
 const floorCents = (price: number) => Math.floor(price * 100 + 1e-9);
 
@@ -83,4 +83,34 @@ export function todayStats(rows: readonly TodayRow[], nowSec: number): TodayStat
 /** "A+ 9/11 · A 14/20 · B 6/10". */
 export function formatTodayStats(s: TodayStats): string {
   return (['A+', 'A', 'B'] as const).map((g) => `${g} ${s[g].wins}/${s[g].settled}`).join(' · ');
+}
+
+/** A settled result stays in the panel this long after it arrives, then the next window takes over. */
+export const SETTLED_SHOW_MS = 10_000;
+/** A closed window's call waits in the panel for its result at most this long. */
+export const SETTLING_MAX_SEC = 600;
+
+/**
+ * The one call the panel is about, if any:
+ * - `active`: this market's call for its current window (open). Nothing else may show while it is.
+ * - `settling`: the latest call's window has closed and its result has not arrived yet.
+ * - `settled`: its result arrived live less than SETTLED_SHOW_MS ago.
+ * Otherwise null: there is no call to show and the panel says so.
+ * `nowMs` 0 means no clock yet (first render): only the current window's call counts.
+ */
+export type CallSlot = { state: 'active' | 'settling' | 'settled'; call: CallState };
+
+export function callSlot(calls: readonly CallState[], kind: MarketKind, window: MarketWindow | null, nowMs: number): CallSlot | null {
+  let latest: CallState | null = null;
+  for (const c of calls) {
+    if (c.call.window.kind === kind && (!latest || c.call.window.end > latest.call.window.end)) latest = c;
+  }
+  if (!latest) return null;
+  const w = latest.call.window;
+  const nowSec = nowMs / 1000;
+  if (window?.slug === w.slug && (nowMs === 0 || nowSec < w.end)) return { state: 'active', call: latest };
+  if (nowMs === 0) return null;
+  if (latest.outcome === null) return nowSec - w.end < SETTLING_MAX_SEC ? { state: 'settling', call: latest } : null;
+  const at = latest.outcomeMs;
+  return at !== undefined && nowMs - at >= 0 && nowMs - at < SETTLED_SHOW_MS ? { state: 'settled', call: latest } : null;
 }

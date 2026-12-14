@@ -36,6 +36,6 @@ export function Button(props: LinkProps | NativeProps) {
     const { variant, size, className, children, href } = props;
     return <Link href={href} className={buttonClass(variant, size, className)}>{children}</Link>;
   }
-  const { variant, size, className, children, href: _href, ...rest } = props;
+  const { variant, size, className, children, ...rest } = props;
   return <button className={buttonClass(variant, size, className)} {...rest}>{children}</button>;
 }

@@ -7,19 +7,34 @@ export const ENGINE_WRITE_CADENCE_MS = 5_000;
 /** No heartbeat for this long → "Engine offline". */
 export const ENGINE_OFFLINE_MS = 15_000;
 
+/** Above this share of late trades the engine logs "dropping late trades" (engine runner MAX_LATE_RATIO). */
+export const LATE_RATIO_WARN = 0.2;
+
 export interface Heartbeat {
   at: number;
   healthy: boolean;
   /** null when the engine did not report it. */
   publicMode: boolean | null;
+  /** Exchange clock minus the engine's clock, ms (null or absent when not reported). */
+  clockOffsetMs?: number | null;
+  /** Share of recent trades that arrived too late to count, 0..1 (null or absent when not reported). */
+  lateRatio?: number | null;
 }
 
-/** engine_state.engine_heartbeat = { at: epochMs, healthy: boolean, publicMode: boolean }. */
+const num = (x: unknown): number | null => (typeof x === 'number' && Number.isFinite(x) ? x : null);
+
+/** engine_state.engine_heartbeat = { at: epochMs, healthy, publicMode, clockOffsetMs, lateRatio }. */
 export function parseHeartbeat(v: unknown): Heartbeat | null {
   if (!v || typeof v !== 'object') return null;
   const o = v as Record<string, unknown>;
   if (typeof o.at !== 'number' || !Number.isFinite(o.at) || typeof o.healthy !== 'boolean') return null;
-  return { at: o.at, healthy: o.healthy, publicMode: typeof o.publicMode === 'boolean' ? o.publicMode : null };
+  return {
+    at: o.at,
+    healthy: o.healthy,
+    publicMode: typeof o.publicMode === 'boolean' ? o.publicMode : null,
+    clockOffsetMs: num(o.clockOffsetMs),
+    lateRatio: num(o.lateRatio),
+  };
 }
 
 export interface EngineStatus {
@@ -30,6 +45,10 @@ export interface EngineStatus {
   heartbeatAt: number | null;
   publicMode: boolean;
   publicModeSource: 'engine' | 'web env';
+  clockOffsetMs: number | null;
+  lateRatio: number | null;
+  /** The engine is dropping many late trades (lateRatio above LATE_RATIO_WARN): check the clock. */
+  lateTrouble: boolean;
 }
 
 /**
@@ -55,6 +74,9 @@ export function engineStatus(
     heartbeatAt: heartbeat?.at ?? null,
     publicMode: fromEngine ?? envPublicMode,
     publicModeSource: fromEngine === null ? 'web env' : 'engine',
+    clockOffsetMs: heartbeat?.clockOffsetMs ?? null,
+    lateRatio: heartbeat?.lateRatio ?? null,
+    lateTrouble: (heartbeat?.lateRatio ?? 0) > LATE_RATIO_WARN,
   };
 }
 

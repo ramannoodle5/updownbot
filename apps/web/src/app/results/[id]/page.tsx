@@ -9,6 +9,7 @@ import { Card } from '../../../components/ui/Card';
 import { DirectionPill } from '../../../components/ui/DirectionPill';
 import { Disclaimer } from '../../../components/ui/Disclaimer';
 import { GradeBadge } from '../../../components/ui/GradeBadge';
+import { Icon } from '../../../components/ui/Icon';
 import { cardText } from '../../../lib/card';
 import { getPublicCall, type PublicCall } from '../../../lib/queries/public';
 import { getDb } from '../../../lib/db/client';
@@ -44,7 +45,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 export default function CallPage({ params }: Props) {
   return (
     <div className="mx-auto max-w-4xl px-5 py-12 sm:px-8 sm:py-16">
-      <Link href="/results" className="text-sm text-muted hover:text-text">← Track record</Link>
+      <Link href="/results" className="inline-flex items-center gap-1 text-sm text-muted hover:text-text"><Icon name="chevronLeft" className="size-3.5" />Track record</Link>
       <Suspense fallback={<Card className="mt-6 h-96 animate-pulse" />}>
         <CallDetail params={params} />
       </Suspense>
@@ -82,8 +83,8 @@ async function CallDetail({ params }: Props) {
           <DirectionPill dir={call.direction} size="lg" />
           <GradeBadge grade={call.grade} size="lg" />
         </div>
-        <Badge tone={win ? 'accent' : call.outcome === 'LOSS' ? 'down' : 'neutral'} className="px-3 py-1 text-sm">
-          {call.outcome === 'WIN' ? '✓ Won' : call.outcome === 'LOSS' ? '✗ Lost' : call.outcome === 'VOID' ? 'Void (refunded)' : 'Waiting for result'}
+        <Badge tone={win ? 'accent' : call.outcome === 'LOSS' ? 'down' : 'neutral'} className="inline-flex items-center gap-1.5 px-3 py-1 text-sm">
+          {call.outcome === 'WIN' ? <><Icon name="check" />Won</> : call.outcome === 'LOSS' ? <><Icon name="x" />Lost</> : call.outcome === 'VOID' ? 'Void (refunded)' : 'Waiting for result'}
         </Badge>
       </div>
       <p className="mt-4 text-sm text-muted">Posted {utc(call.publishedAt)} · window {utc(call.windowStart * 1000).slice(11)}–{utc(call.windowEnd * 1000).slice(11)}</p>
@@ -103,7 +104,7 @@ async function CallDetail({ params }: Props) {
         <div className="mt-8">
           <h2 className="text-sm font-semibold text-text">Why the bot made this call</h2>
           <ul className="mt-3 space-y-1.5 text-sm text-text/90">
-            {call.reasons.slice(0, 5).map((r) => <li key={r} className="flex gap-2"><span className="text-accent-bright" aria-hidden="true">▸</span>{r}</li>)}
+            {call.reasons.slice(0, 5).map((r) => <li key={r} className="flex gap-2"><Icon name="chevronRight" className="mt-0.5 text-accent-bright" />{r}</li>)}
           </ul>
         </div>
       ) : null}

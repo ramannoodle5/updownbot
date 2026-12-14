@@ -67,7 +67,7 @@ class Acc {
  * A settled call's window has always ended, so nothing here can leak a live call. Win rate uses every WIN/LOSS; ROI uses `pnl_usd` on $100 stakes,
  * only for calls that got a 10 s fill (the engine leaves pnl_usd null otherwise).
  */
-export function summarize(rows: readonly StatRow[], _now = new Date()): Summary {
+export function summarize(rows: readonly StatRow[]): Summary {
   const grade = { 'A+': new Acc(), A: new Acc(), B: new Acc() } as Record<ShownGrade, Acc>;
   const kind: Record<string, Acc> = { '5m': new Acc(), '15m': new Acc() };
   const model: Record<string, Acc> = {};

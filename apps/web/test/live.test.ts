@@ -157,6 +157,22 @@ describe('reduceLive', () => {
     expect(reduceLive(s, { t: 'result', callId: w5.slug, outcome: 'WIN' }).results).toHaveLength(1);
   });
 
+  it('a live result records when it arrived (for the few-seconds result card); a snapshot outcome does not', () => {
+    const w = win('5m', T0);
+    const s = apply(initialLive, snapshot(), { t: 'callout', call: call(w), public: true });
+    const got = reduceLive(s, { t: 'result', callId: w.slug, outcome: 'LOSS', receivedMs: 123_000 });
+    expect(got.calls[0]).toMatchObject({ outcome: 'LOSS', outcomeMs: 123_000 });
+    const snap = apply(initialLive, snapshot({ calls: [{ call: call(w), public: true, events: [] }], results: [summary(w, 'WIN')] }));
+    expect(snap.calls[0]!.outcome).toBe('WIN');
+    expect(snap.calls[0]!.outcomeMs).toBeUndefined();
+  });
+
+  it('callByKind: each market with a call for its current window, for the tabs', () => {
+    const s = apply(initialLive, snapshot(), { t: 'callout', call: call(win('15m', T0), { direction: 'DOWN' }), public: true },
+      { t: 'callout', call: call(win('5m', T0 - 300)), public: true });
+    expect(selectLive(s, '5m').callByKind).toEqual({ '15m': 'DOWN' });
+  });
+
   it('snapshot events bring back the banners after a reload or reconnect', () => {
     const w = win('5m', T0);
     const s = reduceLive(initialLive, snapshot({

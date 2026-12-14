@@ -7,14 +7,24 @@ export interface AlertPrefs {
 
 /** Everything is opt-in: no sound until the user turns it on. */
 export const DEFAULT_PREFS: AlertPrefs = { sound: false, push: false, aPlusOnly: false };
-const KEY = 'dexup.alerts';
+export const PREFS_KEY = 'dexup.alerts';
+const KEY = PREFS_KEY;
 
-export function loadPrefs(): AlertPrefs {
+/** Stored prefs (JSON) → prefs; anything unreadable falls back to the defaults. */
+export function parsePrefs(stored: string | null): AlertPrefs {
   try {
-    const raw = JSON.parse(localStorage.getItem(KEY) ?? 'null') as Partial<AlertPrefs> | null;
+    const raw = JSON.parse(stored ?? 'null') as Partial<AlertPrefs> | null;
     if (!raw || typeof raw !== 'object') return DEFAULT_PREFS;
     const pick = (k: keyof AlertPrefs) => (typeof raw[k] === 'boolean' ? raw[k] : DEFAULT_PREFS[k]);
     return { sound: pick('sound'), push: pick('push'), aPlusOnly: pick('aPlusOnly') };
+  } catch {
+    return DEFAULT_PREFS;
+  }
+}
+
+export function loadPrefs(): AlertPrefs {
+  try {
+    return parsePrefs(localStorage.getItem(KEY));
   } catch {
     return DEFAULT_PREFS;
   }

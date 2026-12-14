@@ -16,7 +16,7 @@ export async function GET(request: Request): Promise<Response> {
     publicStatRows(db, now),
   ]);
   return Response.json(
-    { summary: summarize(statRows, now), page, pageSize: PAGE_SIZE, total: list.total, rows: list.rows },
+    { summary: summarize(statRows), page, pageSize: PAGE_SIZE, total: list.total, rows: list.rows },
     { headers: { 'cache-control': 'public, max-age=30, s-maxage=60' } },
   );
 }

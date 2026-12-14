@@ -3,6 +3,7 @@ import type { PublicCall } from '../lib/queries/public';
 import { cn } from '../lib/cn';
 import { EMPTY_RECORD } from '../lib/copy';
 import { marketLabel } from '../lib/format';
+import { Icon } from './ui/Icon';
 
 /** A row of the latest settled calls as small chips linking to each call. */
 export function RecentCalls({ calls }: { calls: PublicCall[] }) {
@@ -26,9 +27,9 @@ export function RecentCalls({ calls }: { calls: PublicCall[] }) {
               )}
               title={`${marketLabel(c.kind)} ${c.direction} ${c.grade}: ${c.outcome}`}
             >
-              <span aria-hidden="true">{c.direction === 'UP' ? '▲' : '▼'}</span>
+              <Icon name={c.direction === 'UP' ? 'arrowUp' : 'arrowDown'} label={c.direction} />
               {c.grade}
-              <span>{win ? '✓ won' : loss ? '✗ lost' : 'void'}</span>
+              <span className="inline-flex items-center gap-0.5">{win ? <><Icon name="check" />won</> : loss ? <><Icon name="x" />lost</> : 'void'}</span>
             </Link>
           </li>
         );

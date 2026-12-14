@@ -36,6 +36,7 @@
     "eslint-config-next": "16.5.1",
     "jsdom": "^31.3.0",
     "tailwindcss": "4.3.3",
+    "ts-api-utils": "^2.4.0",
     "typescript": "^5",
     "ws": "^8.23.2"
   }

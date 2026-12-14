@@ -10,6 +10,7 @@ import { RecentCalls } from '../components/RecentCalls';
 import { Badge } from '../components/ui/Badge';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
+import { Icon } from '../components/ui/Icon';
 import { Disclaimer } from '../components/ui/Disclaimer';
 import { publicStatRows, recentPublicCalls } from '../lib/queries/public';
 import { recentBars } from '../lib/queries/market';
@@ -33,7 +34,7 @@ export default async function Home() {
           </Suspense>
         </div>
         <Link href="/results" className="mt-6 inline-flex items-center gap-1 text-sm font-semibold text-accent-bright hover:underline">
-          See every call →
+          See every call <Icon name="arrowRight" className="size-3.5" />
         </Link>
       </Section>
 
@@ -142,6 +143,8 @@ function Hero() {
 async function HeroLive() {
   await connection();
   const db = getDb();
+  // A dynamic server render (after connection()), once per request: reading the clock here is intended.
+  // eslint-disable-next-line react-hooks/purity
   const nowSec = Math.floor(Date.now() / 1000);
   const [bars, calls] = db
     ? await Promise.all([recentBars(db, nowSec).catch(() => []), recentPublicCalls(db, 8).catch(() => [])])
@@ -205,8 +208,16 @@ const STEPS = [
   },
 ];
 
-const READ = [
-  { term: 'Which way', body: 'UP (▲) means Bitcoin ends the window at or above the price to beat. DOWN (▼) means below.' },
+const READ: { term: string; body: ReactNode }[] = [
+  {
+    term: 'Which way',
+    body: (
+      <>
+        UP (<Icon name="arrowUp" label="up arrow" className="text-accent-bright" />) means Bitcoin ends the window at or above
+        the price to beat. DOWN (<Icon name="arrowDown" label="down arrow" className="text-down" />) means below.
+      </>
+    ),
+  },
   { term: 'How strong', body: 'The grade and win chance. A+ is the strongest; B is the lightest call we still post.' },
   { term: 'The most to pay', body: '“Worth it up to” is the highest Polymarket price at which the call still makes sense. Above it, skip.' },
   { term: 'Time left', body: 'The countdown to the end of the window. The result is settled by Polymarket after it closes.' },

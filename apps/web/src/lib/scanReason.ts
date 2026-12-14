@@ -1,9 +1,20 @@
-import { config, worthIt, type Direction, type Grade, type MarketKind, type MarketWindow } from '@dexup/core';
+import {
+  config, gradeRules, takerFee, worthIt, type Direction, type Grade, type MarketKind, type MarketWindow,
+} from '@dexup/core';
 import { centsFloor } from './dash';
 
+/** Warm-up progress the engine sends while `warming`: collected vs needed 1s and 1m bars. */
+export interface WarmupProgress {
+  bars1s: number;
+  need1s: number;
+  bars1m: number;
+  need1m: number;
+}
+
 /**
- * The live scan as the panel reads it. `p` (win chance) and `warming` are optional: the engine
- * may not send them yet, and every message below still works without them.
+ * The live scan as the panel reads it. `p` (win chance), `warming` and `warmup` are optional: the
+ * gateway sends `p` to Pro only for an A+/A/B read (C and D arrive as 'C'), and older engines send
+ * neither flag. Every message below works without them.
  */
 export interface ScanRead {
   kind: MarketKind;
@@ -15,22 +26,31 @@ export interface ScanRead {
   askDown: number | null;
   p?: number;
   warming?: boolean;
+  warmup?: WarmupProgress;
+}
+
+/** What the admin-only "live read (not a call)" box shows. */
+export interface AdminRead {
+  lean: Direction;
+  /** Whole percent, or null when the scan carries no p. */
+  winChance: number | null;
+  grade: Grade;
+  agree: number;
+  total: number;
 }
 
 export interface NoCallRead {
-  lean: Direction | null;
-  /**
-   * Win chance in whole percent, or null when the scan does not carry it. For Pro it is also null
-   * for a read below B and for any read while warming: only admins see those numbers.
-   */
-  winChance: number | null;
-  /** The grade letter; for Pro a C/D read reads "below B" (C and D are internal only). */
-  grade: Grade | 'below B' | null;
+  /** Always the same plain words: a no-call state never names a direction or a grade. */
+  headline: string;
+  /** One muted line on why there is no call yet. */
+  reason: string;
   agree: number;
   total: number;
-  /** One plain line on why there is no call yet. */
-  reason: string;
+  /** Admin only (null for Pro): the live read behind the reason. It is not a call. */
+  adminRead: AdminRead | null;
 }
+
+export const NO_CALL_HEADLINE = 'No call yet for this window';
 
 const SHOWN: readonly Grade[] = ['A+', 'A', 'B'];
 
@@ -44,14 +64,34 @@ export function callWindowRule(kind: MarketKind): string {
   return `Calls can come from ${mss(config.earliestSec)} until ${mss(config.cutoffSec[kind])} before close`;
 }
 
-/** Who reads the panel: admins (ADMIN_USER_IDS or the dev LOCAL_USER) see the internal C/D grades and p. */
+/**
+ * "Warming up: 23 of 60 minutes collected (about 37 min left)". The bottleneck is whichever of the
+ * 1s and 1m counts needs longer (one 1s bar = 1 s, one 1m bar = 60 s); without progress the engine
+ * only says it is collecting.
+ */
+export function warmupLine(w: WarmupProgress | undefined): string {
+  const ok = (n: unknown) => typeof n === 'number' && Number.isFinite(n) && n >= 0;
+  if (!w || ![w.bars1s, w.need1s, w.bars1m, w.need1m].every(ok)) return 'Warming up: collecting data';
+  const left1s = Math.max(0, w.need1s - w.bars1s);
+  const left1m = Math.max(0, w.need1m - w.bars1m) * 60;
+  const oneMinute = left1m >= left1s;
+  const leftSec = Math.max(left1s, left1m);
+  if (leftSec <= 0) return 'Warming up: almost ready';
+  const have = oneMinute ? Math.min(w.bars1m, w.need1m) : Math.floor(Math.min(w.bars1s, w.need1s) / 60);
+  const need = oneMinute ? w.need1m : Math.ceil(w.need1s / 60);
+  const left = leftSec < 60 ? 'under a minute left' : `about ${Math.ceil(leftSec / 60)} min left`;
+  return `Warming up: ${have} of ${need} minutes collected (${left})`;
+}
+
+/** Who reads the panel: admins (ADMIN_USER_IDS or the dev LOCAL_USER) also get the live read. */
 export interface ScanViewer {
   admin: boolean;
 }
 
 /**
- * Why the bot has not posted a call yet, in words a non-trader can follow. The viewer defaults to
- * Pro: C/D grades and the win chance of a read below B (or of any read while warming) stay hidden.
+ * Why the bot has not posted a call yet, in words a non-trader can follow. Nothing here reads as a
+ * call: no lean, no grade, no win chance (those go to admins only, in `adminRead`). Grade cutoffs
+ * and the worth-it edge are the scan's own market's (5m and 15m are different markets).
  */
 export function whyNoCall(
   scan: ScanRead | null,
@@ -59,41 +99,34 @@ export function whyNoCall(
   viewer: ScanViewer = { admin: false },
 ): NoCallRead {
   const total = scan?.total ?? 31;
-  const belowB = !!scan && !SHOWN.includes(scan.grade);
-  const pHidden = !viewer.admin && (belowB || !!scan?.warming);
-  const base = {
-    lean: scan?.direction ?? null,
-    winChance: typeof scan?.p === 'number' && !pHidden ? Math.round(scan.p * 100) : null,
-    grade: scan ? (belowB && !viewer.admin ? 'below B' as const : scan.grade) : null,
-    agree: scan?.agree ?? 0,
-    total,
-  };
-  const done = (reason: string): NoCallRead => ({ ...base, reason });
+  const hasP = typeof scan?.p === 'number' && Number.isFinite(scan.p);
+  const adminRead: AdminRead | null = viewer.admin && scan
+    ? { lean: scan.direction, winChance: hasP ? Math.round(scan.p! * 100) : null, grade: scan.grade, agree: scan.agree, total }
+    : null;
+  const done = (reason: string): NoCallRead => ({ headline: NO_CALL_HEADLINE, reason, agree: scan?.agree ?? 0, total, adminRead });
   if (!scan) return done('Waiting for live data…');
-  if (scan.warming) return done('Warming up: collecting data');
+  if (scan.warming) return done(warmupLine(scan.warmup));
 
   const w = at.window;
   if (w) {
     if (at.nowSec < w.start + config.earliestSec) return done(`Window just opened: calls can start at ${mss(config.earliestSec)}`);
     if (at.nowSec > w.end - config.cutoffSec[w.kind]) {
-      return done(`Too late for this window: calls stop ${mss(config.cutoffSec[w.kind])} before close. The next window starts soon.`);
+      return done(`Too late for this window: calls stop ${mss(config.cutoffSec[w.kind])} before close`);
     }
   }
 
-  if (belowB) {
-    const b = config.grades.B;
+  if (!SHOWN.includes(scan.grade)) {
+    const b = gradeRules(scan.kind).B;
     const need = Math.ceil(b.minAgree * total - 1e-9);
-    return done(`Not strong enough yet: needs ${Math.round(b.minP * 100)}% and ${need}/${total} indicators for a B`);
+    return done(`Not strong enough yet: needs ${Math.round(b.minP * 100)}% and ${need}/${total} for a B`);
   }
 
   const ask = scan.direction === 'UP' ? scan.askUp : scan.askDown;
-  if (ask === null) return done("Good read, but Polymarket's price can't be read right now");
-  if (typeof scan.p !== 'number') return done("Good read: checking whether Polymarket's price is worth paying");
-  const wi = worthIt(scan.p, ask);
+  if (ask === null) return done("Polymarket's price can't be read right now");
+  if (!hasP) return done("Checking whether Polymarket's price is worth paying");
+  const wi = worthIt(scan.p!, ask, takerFee, scan.kind);
   if (!wi.pass) {
-    // Pro: the price and what it is worth, in cents. Admin: also the p behind it.
-    const pNote = viewer.admin ? ` at a ${Math.round(scan.p * 100)}% win chance` : '';
-    return done(`Good read, but Polymarket's price (${Math.round(ask * 100)}¢) is above what it's worth (${centsFloor(wi.maxPrice)}${pNote})`);
+    return done(`Price too high: Polymarket is at ${Math.round(ask * 100)}¢, worth it only up to ${centsFloor(Math.max(0, wi.maxPrice))}`);
   }
-  return done('Good read at a good price: a call can post any second');
+  return done('Strong read at a fair price: a call can post any second');
 }

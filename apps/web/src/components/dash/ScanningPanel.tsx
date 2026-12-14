@@ -3,6 +3,9 @@ import type { ScanMessage } from '../../lib/live';
 import { callWindowRule, whyNoCall, type ScanRead } from '../../lib/scanReason';
 import { Button, buttonClass } from '../ui/Button';
 import { Card } from '../ui/Card';
+import { Countdown } from '../ui/Countdown';
+import { Icon } from '../ui/Icon';
+import { marketLabel } from '../../lib/format';
 import { AgreementMeter } from './AgreementMeter';
 
 /** Before the gateway states the plan: neither a live call nor the subscription notice. */
@@ -56,16 +59,16 @@ export function EndedPanel({ reason }: { reason: EndedReason }) {
 }
 
 /**
- * No active call. Pro: "Scanning…" with a live agreement meter and a plain line on why there is no
- * call yet (too weak, price too high, warming up, outside the callable part of the window).
- * C/D grades and their win chance are internal: Pro sees "below B" and "—"; `admin` sees everything.
+ * No call for this window (yet). It must never look like a call: one plain headline, one muted line
+ * on why, the agreement bar in grey, the window rule and the next window's countdown. No lean, grade
+ * or win chance for Pro. Admins get the live read in a small collapsed box at the bottom.
  */
 export function ScanningPanel({ paper, scan, window, nowSec, admin = false }: {
   paper: boolean;
   scan: ScanMessage | null;
   window?: MarketWindow | null;
   nowSec?: number;
-  /** ADMIN_USER_IDS or the dev LOCAL_USER: shows the C/D letter and p. */
+  /** ADMIN_USER_IDS or the dev LOCAL_USER: adds the live read (lean, p, grade letter, n/31). */
   admin?: boolean;
 }) {
   const read = whyNoCall(scan as ScanRead | null, {
@@ -85,33 +88,47 @@ export function ScanningPanel({ paper, scan, window, nowSec, admin = false }: {
       </Card>
     );
   }
+  const kind = window?.kind ?? scan?.kind ?? '5m';
+  const a = read.adminRead;
   return (
     <Card className="p-5 sm:p-6" data-testid="scanning-panel">
-      <div className="flex items-center gap-2">
-        <span className="h-2 w-2 rounded-full bg-accent-bright animate-pulse-dot" aria-hidden="true" />
-        <p className="text-sm font-semibold text-text">Scanning… no call worth taking yet</p>
+      <p className="text-xs font-semibold uppercase tracking-[0.16em] text-muted">{marketLabel(kind)} · this window</p>
+      <div className="mt-3 flex items-start gap-3">
+        <span className="mt-0.5 grid size-9 shrink-0 place-items-center rounded-full border border-border bg-surface-2 text-muted">
+          <Icon name="clock" className="size-4.5" weight={2.5} />
+        </span>
+        <div className="min-w-0">
+          <h2 className="text-lg font-semibold leading-snug text-text">{read.headline}</h2>
+          <p data-testid="no-call-reason" className="mt-1 text-sm leading-snug text-muted">{read.reason}</p>
+        </div>
       </div>
-      <p className="mt-2 text-sm leading-relaxed text-muted">
-        A call appears here the moment the read is strong and the Polymarket price is still worth paying.
-      </p>
-      <AgreementMeter agree={read.agree} total={read.total} className="mt-5" />
-      {scan ? <p className="mt-2 text-xs text-muted">Right now indicators are leaning {scan.direction}.</p> : null}
-      <dl data-testid="why-no-call" className="mt-4 grid grid-cols-3 gap-2 text-center">
-        <Stat label="Lean" value={read.lean ?? '—'} />
-        <Stat label="Win chance" value={read.winChance !== null ? `${read.winChance}%` : '—'} />
-        <Stat label="Grade now" value={read.grade ?? '—'} />
-      </dl>
-      <p className="mt-4 rounded-lg border border-border bg-surface-2/60 px-3 py-2.5 text-sm leading-snug text-text">{read.reason}</p>
-      <p className="mt-2 text-xs text-muted">{callWindowRule(window?.kind ?? scan?.kind ?? '5m')}</p>
+      <AgreementMeter agree={read.agree} total={read.total} muted className="mt-5" />
+      <p className="mt-4 text-xs text-muted">{callWindowRule(kind)}</p>
+      {window ? (
+        <p data-testid="next-window" className="mt-1 text-xs text-muted">
+          Next window starts in <Countdown toSec={window.end} calm className="text-xs font-semibold text-text" />
+        </p>
+      ) : null}
+      {a ? (
+        <details data-testid="admin-read" className="mt-4 rounded-lg border border-border/70 px-3 py-2 text-xs text-muted">
+          <summary className="cursor-pointer select-none">Admin: live read (not a call)</summary>
+          <dl className="mt-2 grid grid-cols-4 gap-2 tabular-nums">
+            <AdminStat label="Lean" value={a.lean} />
+            <AdminStat label="p" value={a.winChance === null ? '—' : `${a.winChance}%`} />
+            <AdminStat label="Grade" value={a.grade} />
+            <AdminStat label="Agree" value={`${a.agree}/${a.total}`} />
+          </dl>
+        </details>
+      ) : null}
     </Card>
   );
 }
 
-function Stat({ label, value }: { label: string; value: string }) {
+function AdminStat({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-lg bg-surface-2/60 px-2 py-2">
-      <dt className="text-[11px] uppercase tracking-wider text-muted">{label}</dt>
-      <dd className="mt-0.5 text-sm font-semibold tabular-nums text-text">{value}</dd>
+    <div>
+      <dt className="text-[10px] uppercase tracking-wider">{label}</dt>
+      <dd>{value}</dd>
     </div>
   );
 }

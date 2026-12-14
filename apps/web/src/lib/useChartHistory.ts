@@ -1,9 +1,8 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
-import {
-  DEFAULT_INTERVAL, isHistoryInterval, loadInterval, saveInterval, type BarsHistory, type ChartInterval,
-} from './bars';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { INTERVAL_KEY, isHistoryInterval, parseInterval, type BarsHistory, type ChartInterval } from './bars';
+import { useStored, writeStored } from './useStored';
 
 /** History is also re-read this often, so a long-open tab stays aligned with the stored minutes. */
 const RELOAD_MS = 5 * 60_000;
@@ -16,12 +15,13 @@ const RELOAD_MS = 5 * 60_000;
  */
 export function useChartHistory(interval: ChartInterval, oldestLiveSec: number | null): BarsHistory | null {
   const [state, setState] = useState<{ interval: ChartInterval; data: BarsHistory | null } | null>(null);
-  const [nonce, setNonce] = useState(0);
+  const reload = useRef<() => void>(() => {});
   const data = state?.interval === interval ? state.data : null;
   const gap = data?.through != null && oldestLiveSec !== null && oldestLiveSec > data.through;
 
+  // The live buffer no longer reaches the history: fetch it again now (the result arrives async).
   useEffect(() => {
-    if (gap) setNonce((n) => n + 1);
+    if (gap) reload.current();
   }, [gap]);
 
   useEffect(() => {
@@ -36,26 +36,22 @@ export function useChartHistory(interval: ChartInterval, oldestLiveSec: number |
             if ((err as Error)?.name !== 'AbortError') setState({ interval, data: null });
           },
         );
+    reload.current = () => void load();
     void load();
     const id = setInterval(() => void load(), RELOAD_MS);
     return () => {
+      reload.current = () => {};
       ctrl.abort();
       clearInterval(id);
     };
-  }, [interval, nonce]);
+  }, [interval]);
 
   return data;
 }
 
-/** The chart interval, remembered in localStorage (read after mount, so the server render is always 1m). */
+/** The chart interval, remembered in localStorage (the server render and hydration are always 1m). */
 export function useChartInterval(): [ChartInterval, (v: ChartInterval) => void] {
-  const [interval, setInterval_] = useState<ChartInterval>(DEFAULT_INTERVAL);
-  useEffect(() => {
-    setInterval_(loadInterval(window.localStorage));
-  }, []);
-  const set = useCallback((v: ChartInterval) => {
-    setInterval_(v);
-    saveInterval(window.localStorage, v);
-  }, []);
+  const interval = useStored(INTERVAL_KEY, parseInterval);
+  const set = useCallback((v: ChartInterval) => writeStored(INTERVAL_KEY, v), []);
   return [interval, set];
 }

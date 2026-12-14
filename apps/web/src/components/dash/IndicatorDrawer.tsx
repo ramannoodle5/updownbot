@@ -1,4 +1,5 @@
 import { INDICATORS, type Group } from '@dexup/core';
+import { Icon } from '../ui/Icon';
 
 const GROUPS: { group: Group; label: string }[] = [
   { group: 'flow', label: 'Order flow' },
@@ -38,8 +39,8 @@ export function IndicatorDrawer({ votes }: { votes: Record<string, number> }) {
       <summary className="flex cursor-pointer list-none items-center justify-between text-sm font-semibold text-text">
         <span>All {INDICATORS.length} indicators</span>
         <span className="text-xs font-normal text-muted">
-          <span className="text-down">◀ down</span> · <span className="text-accent-bright">up ▶</span>
-          <span className="ml-2 inline-block transition-transform group-open:rotate-90" aria-hidden="true">▸</span>
+          <span className="inline-flex items-center gap-0.5 text-down"><Icon name="chevronLeft" />down</span> · <span className="inline-flex items-center gap-0.5 text-accent-bright">up<Icon name="chevronRight" /></span>
+          <Icon name="chevronRight" className="ml-2 inline-block transition-transform group-open:rotate-90" />
         </span>
       </summary>
       <div className="mt-4 grid gap-x-8 gap-y-4 sm:grid-cols-2">

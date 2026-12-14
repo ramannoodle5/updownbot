@@ -2,9 +2,10 @@
 
 import type { MarketKind } from '@dexup/core';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { loadPrefs, savePrefs, shouldAlert, DEFAULT_PREFS, type AlertPrefs } from '../../lib/alerts';
+import { parsePrefs, PREFS_KEY, shouldAlert, type AlertPrefs } from '../../lib/alerts';
 import { cn } from '../../lib/cn';
-import { askFor, liveDot, mergeTodayRows, panelMode, type TodayRow } from '../../lib/dash';
+import { askFor, callSlot, liveDot, mergeTodayRows, panelMode, type TodayRow } from '../../lib/dash';
+import { useStored, writeStored } from '../../lib/useStored';
 import { useLive, type LiveHook } from '../../lib/live';
 import { LiveChart } from '../chart/LiveChart';
 import { CHART_INTERVALS, chartBars, type ChartInterval } from '../../lib/bars';
@@ -12,7 +13,7 @@ import { useChartHistory, useChartInterval } from '../../lib/useChartHistory';
 import { Card } from '../ui/Card';
 import { Countdown } from '../ui/Countdown';
 import { AlertSettings } from './AlertSettings';
-import { CalloutPanel } from './CalloutPanel';
+import { CallStrip, CalloutPanel, SettledPanel } from './CalloutPanel';
 import { IndicatorDrawer } from './IndicatorDrawer';
 import { MarketTabs } from './MarketTabs';
 import { RecentResults } from './RecentResults';
@@ -63,12 +64,8 @@ function IntervalSwitch({ value, onChange }: { value: ChartInterval; onChange: (
 }
 
 function usePrefs(): [AlertPrefs, (p: AlertPrefs) => void] {
-  const [prefs, setPrefs] = useState<AlertPrefs>(DEFAULT_PREFS);
-  useEffect(() => setPrefs(loadPrefs()), []);
-  const update = useCallback((p: AlertPrefs) => {
-    setPrefs(p);
-    savePrefs(p);
-  }, []);
+  const prefs = useStored(PREFS_KEY, parsePrefs);
+  const update = useCallback((p: AlertPrefs) => writeStored(PREFS_KEY, JSON.stringify(p)), []);
   return [prefs, update];
 }
 
@@ -115,8 +112,10 @@ export function Dashboard({ initialKind, liveUrl, isAdmin, paper, local, today }
   const refused = live.plan === 'none' || live.status === 'refused';
   const entitled = !refused && (live.plan === 'pro' || isAdmin);
   const todayRows = useMemo(() => mergeTodayRows(today, live.results), [today, live.results]);
-  const active = entitled ? live.activeCall : null;
-  const mode = refused ? 'ended' : panelMode({ plan: live.plan, isAdmin, hasCall: !!active, paper });
+  // The one call this market's panel is about: open, waiting for its result, or just settled.
+  const slot = entitled ? callSlot(live.calls, kind, live.window, nowMs) : null;
+  const active = slot?.state === 'active' ? slot.call : null;
+  const mode = refused ? 'ended' : panelMode({ plan: live.plan, isAdmin, hasCall: !!slot, paper });
   const endedReason = local ? 'local' : 'ended';
 
   const pick = (k: MarketKind) => {
@@ -127,7 +126,7 @@ export function Dashboard({ initialKind, liveUrl, isAdmin, paper, local, today }
   return (
     <div data-testid="dashboard" data-plan={live.plan ?? ''}>
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <MarketTabs kind={kind} onChange={pick} />
+        <MarketTabs kind={kind} onChange={pick} calls={entitled ? live.callByKind : undefined} />
         <div className="flex items-center gap-4">
           <span className="text-sm text-muted">
             window closes{' '}
@@ -141,8 +140,11 @@ export function Dashboard({ initialKind, liveUrl, isAdmin, paper, local, today }
         <p className="mt-3"><span className="rounded-full border border-border px-2 py-0.5 text-xs text-muted">Local dev session</span></p>
       ) : null}
 
-      <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,7fr)_minmax(0,3fr)]">
-        <div className="min-w-0 space-y-4">
+      {mode === 'call' && active ? <div className="mt-4"><CallStrip active={active} /></div> : null}
+
+      {/* Phones: chart, then the panel, then the indicator drawer. Wide screens: chart and drawer left, panel right. */}
+      <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,7fr)_minmax(0,3fr)] lg:grid-rows-[auto_1fr]">
+        <div className="min-w-0 lg:col-start-1 lg:row-start-1">
           <Card className="overflow-hidden p-3 sm:p-4">
             <div className="flex flex-wrap items-center justify-between gap-3 px-1 pb-2">
               <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
@@ -177,10 +179,9 @@ export function Dashboard({ initialKind, liveUrl, isAdmin, paper, local, today }
               ) : null}
             </div>
           </Card>
-          {entitled && active ? <IndicatorDrawer votes={active.call.votes} /> : null}
         </div>
 
-        <div className="min-w-0 space-y-4">
+        <div className="min-w-0 space-y-4 lg:col-start-2 lg:row-span-2 lg:row-start-1">
           {mode === 'ended' ? (
             <EndedPanel reason={endedReason} />
           ) : live.authFailed && live.status !== 'live' ? (
@@ -189,6 +190,8 @@ export function Dashboard({ initialKind, liveUrl, isAdmin, paper, local, today }
             <ConnectingPanel />
           ) : mode === 'call' && active ? (
             <CalloutPanel active={active} events={live.events} ask={askFor(live.scan, active.call.direction, nowMs)} />
+          ) : mode === 'call' && slot ? (
+            <SettledPanel slot={slot} />
           ) : (
             <ScanningPanel paper={mode === 'paper'} admin={isAdmin} scan={live.scan} window={live.window} nowSec={nowMs ? nowMs / 1000 : undefined} />
           )}
@@ -202,6 +205,9 @@ export function Dashboard({ initialKind, liveUrl, isAdmin, paper, local, today }
             </Card>
           ) : null}
         </div>
+        {slot && slot.state !== 'settled' ? (
+          <div className="min-w-0 lg:col-start-1 lg:row-start-2"><IndicatorDrawer votes={slot.call.call.votes} /></div>
+        ) : null}
       </div>
     </div>
   );

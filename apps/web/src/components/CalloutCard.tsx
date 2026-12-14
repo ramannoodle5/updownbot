@@ -3,6 +3,7 @@ import { cn } from '../lib/cn';
 import { Card } from './ui/Card';
 import { DirectionPill, type Dir } from './ui/DirectionPill';
 import { GradeBadge, type ShownGrade } from './ui/GradeBadge';
+import { Icon } from './ui/Icon';
 
 export interface CalloutCardProps {
   market: string;
@@ -51,7 +52,7 @@ export function CalloutCard(p: CalloutCardProps) {
         <Row label="Worth it up to">{Math.round(p.worthUpTo * 100)}¢</Row>
         <Row label="Polymarket now">
           <span className={ok ? 'text-accent-bright' : 'text-down'}>
-            {Math.round(p.polyNow * 100)}¢ {ok ? '✓' : '✗'}
+            {Math.round(p.polyNow * 100)}¢ <Icon name={ok ? 'check' : 'x'} label={ok ? 'worth it' : 'too high'} className="ml-0.5 align-[-0.125em]" />
           </span>
         </Row>
         <Row label="Window closes in">{p.timeLeft}</Row>
@@ -67,7 +68,7 @@ export function CalloutCard(p: CalloutCardProps) {
       </div>
       <ul className="mt-4 space-y-1.5 text-sm text-text/90">
         {p.reasons.slice(0, 3).map((r) => (
-          <li key={r} className="flex gap-2"><span className="text-accent-bright" aria-hidden="true">▸</span>{r}</li>
+          <li key={r} className="flex gap-2"><Icon name="chevronRight" className="mt-0.5 text-accent-bright" />{r}</li>
         ))}
       </ul>
     </Card>

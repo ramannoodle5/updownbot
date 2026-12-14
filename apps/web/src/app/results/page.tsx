@@ -9,6 +9,7 @@ import { buttonClass } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
 import { Disclaimer } from '../../components/ui/Disclaimer';
 import { GradeBadge } from '../../components/ui/GradeBadge';
+import { Icon } from '../../components/ui/Icon';
 import { cn } from '../../lib/cn';
 import { getDb } from '../../lib/db/client';
 import { cents, marketLabel, pct, signedPct, usd, utc } from '../../lib/format';
@@ -59,7 +60,7 @@ async function Results({ searchParams }: { searchParams: SP }) {
     publicModelVersions(db, now),
     listDailyHashes(db, 14),
   ]);
-  const summary = summarize(statRows, now);
+  const summary = summarize(statRows);
   const pages = Math.max(1, Math.ceil(list.total / RESULTS_PAGE_SIZE));
   const csvHref = `/api/results/csv${resultsQueryString(sp, { page: undefined })}`;
 
@@ -168,8 +169,8 @@ function Filters({ sp, models }: { sp: Record<string, string | string[] | undefi
 }
 
 function Outcome({ c }: { c: PublicCall }) {
-  if (c.outcome === 'WIN') return <span className="font-semibold text-accent-bright">✓ Won</span>;
-  if (c.outcome === 'LOSS') return <span className="font-semibold text-down">✗ Lost</span>;
+  if (c.outcome === 'WIN') return <span className="inline-flex items-center gap-1 font-semibold text-accent-bright"><Icon name="check" />Won</span>;
+  if (c.outcome === 'LOSS') return <span className="inline-flex items-center gap-1 font-semibold text-down"><Icon name="x" />Lost</span>;
   if (c.outcome === 'VOID') return <span className="text-muted">Void</span>;
   return <span className="text-muted">Pending</span>;
 }
@@ -198,8 +199,8 @@ function CallsTable({ rows, filtered }: { rows: PublicCall[]; filtered: boolean 
               </td>
               <td className={cn(td, 'text-muted')}>{marketLabel(c.kind)}</td>
               <td className={td}>
-                <span className={c.direction === 'UP' ? 'font-semibold text-accent-bright' : 'font-semibold text-down'}>
-                  <span aria-hidden="true">{c.direction === 'UP' ? '▲ ' : '▼ '}</span>{c.direction}
+                <span className={cn('inline-flex items-center gap-1 font-semibold', c.direction === 'UP' ? 'text-accent-bright' : 'text-down')}>
+                  <Icon name={c.direction === 'UP' ? 'arrowUp' : 'arrowDown'} />{c.direction}
                 </span>
               </td>
               <td className={td}><GradeBadge grade={c.grade} size="sm" /></td>
@@ -223,8 +224,8 @@ function Pagination({ sp, page, pages, total }: { sp: Record<string, string | st
     <nav className="mt-4 flex items-center justify-between gap-3 text-sm text-muted" aria-label="Pages">
       <span className="tabular-nums">{total} call{total === 1 ? '' : 's'} · page {Math.min(page, pages)} of {pages}</span>
       <div className="flex gap-2">
-        <Link href={href(page - 1)} className={linkCls(page <= 1)} aria-disabled={page <= 1}>← Newer</Link>
-        <Link href={href(page + 1)} className={linkCls(page >= pages)} aria-disabled={page >= pages}>Older →</Link>
+        <Link href={href(page - 1)} className={linkCls(page <= 1)} aria-disabled={page <= 1}><Icon name="chevronLeft" className="size-3.5" />Newer</Link>
+        <Link href={href(page + 1)} className={linkCls(page >= pages)} aria-disabled={page >= pages}>Older<Icon name="chevronRight" className="size-3.5" /></Link>
       </div>
     </nav>
   );
@@ -240,7 +241,7 @@ function Fingerprints({ hashes }: { hashes: DailyHash[] }) {
           <span className="tabular-nums text-muted">{h.count} calls</span>
           <code className="min-w-0 flex-1 truncate font-mono text-xs text-muted" title={h.hash}>{h.hash}</code>
           {h.githubUrl ? (
-            <a href={h.githubUrl} target="_blank" rel="noopener noreferrer" className="text-accent-bright hover:underline">GitHub ↗</a>
+            <a href={h.githubUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-accent-bright hover:underline">GitHub<Icon name="externalLink" className="size-3.5" /></a>
           ) : <span className="text-xs text-muted">publishing…</span>}
         </li>
       ))}

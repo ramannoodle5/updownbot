@@ -2,7 +2,7 @@ import { adminDb, noStore } from '../../../../lib/adminGuard';
 import { forbiddenOrigin, sameOrigin } from '../../../../lib/origin';
 import { getKillSwitch, setKillSwitch } from '../../../../lib/queries/admin';
 
-export async function GET(_request: Request): Promise<Response> {
+export async function GET(): Promise<Response> {
   const a = await adminDb();
   if ('error' in a) return a.error;
   return Response.json({ on: await getKillSwitch(a.db) }, { headers: noStore });

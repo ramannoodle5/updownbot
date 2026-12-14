@@ -5,6 +5,7 @@ import { GradeBadge } from '../src/components/ui/GradeBadge';
 import { Countdown, formatMmSs } from '../src/components/ui/Countdown';
 import { Disclaimer, DISCLAIMER_TEXT } from '../src/components/ui/Disclaimer';
 import { DirectionPill } from '../src/components/ui/DirectionPill';
+import { Icon, ICON_NAMES } from '../src/components/ui/Icon';
 import { Stat } from '../src/components/ui/Stat';
 import { PlanCards } from '../src/components/PlanCards';
 
@@ -71,14 +72,52 @@ describe('DirectionPill', () => {
     const el = screen.getByText('DOWN').closest('[data-dir]')!;
     expect(el.getAttribute('data-dir')).toBe('DOWN');
     expect(el.className).toContain('text-down');
-    expect(el.textContent).toContain('▼');
+    expect(el.querySelector('svg[data-icon="arrowDown"]')).toBeTruthy();
   });
 
-  it('UP is violet with an up triangle', () => {
+  it('UP is violet with the up arrow icon', () => {
     render(<DirectionPill dir="UP" />);
     const el = screen.getByText('UP').closest('[data-dir]')!;
     expect(el.className).toContain('text-accent-bright');
-    expect(el.textContent).toContain('▲');
+    expect(el.querySelector('svg[data-icon="arrowUp"]')).toBeTruthy();
+  });
+});
+
+describe('Icon', () => {
+  it('is decorative (aria-hidden) without a label, an img with one; logo-style strokes, no fill', () => {
+    const { container, rerender } = render(<Icon name="lock" className="size-4" />);
+    const svg = container.querySelector('svg')!;
+    expect(svg.getAttribute('aria-hidden')).toBe('true');
+    expect(svg.getAttribute('viewBox')).toBe('0 0 24 24');
+    expect(svg.getAttribute('fill')).toBe('none');
+    expect(svg.getAttribute('stroke')).toBe('currentColor');
+    expect(svg.getAttribute('stroke-linecap')).toBe('round');
+    expect(svg.getAttribute('stroke-linejoin')).toBe('round');
+    expect(Number(svg.getAttribute('stroke-width'))).toBeGreaterThanOrEqual(2.5);
+    expect(Number(svg.getAttribute('stroke-width'))).toBeLessThanOrEqual(3);
+    expect(svg.getAttribute('class')).toContain('size-4');
+    rerender(<Icon name="check" label="won" />);
+    expect(screen.getByRole('img', { name: 'won' })).toBeTruthy();
+  });
+
+  it('sizes to 1em unless a size class is given (then that class alone sets the size)', () => {
+    const { container, rerender } = render(<Icon name="lock" />);
+    expect(container.querySelector('svg')!.getAttribute('class')).toContain('size-[1em]');
+    rerender(<Icon name="lock" className="size-9 sm:size-10" />);
+    expect(container.querySelector('svg')!.getAttribute('class')).not.toContain('size-[1em]');
+    rerender(<Icon name="lock" className="text-down mt-0.5" />);
+    expect(container.querySelector('svg')!.getAttribute('class')).toContain('size-[1em]');
+  });
+
+  it('has the whole set', () => {
+    expect(ICON_NAMES).toEqual([
+      'arrowUp', 'arrowDown', 'check', 'x', 'minus', 'alert', 'bolt', 'lock', 'clock', 'externalLink', 'chevronRight', 'chevronLeft', 'arrowRight',
+    ]);
+    for (const name of ICON_NAMES) {
+      const { container, unmount } = render(<Icon name={name} />);
+      expect(container.querySelectorAll('path').length).toBeGreaterThan(0);
+      unmount();
+    }
   });
 });
 

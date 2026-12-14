@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { calibration, engineStatus, holdVsScalp, parseHeartbeat } from '../src/lib/admin';
-import { gateStatus, wilson, type GateRow } from '../src/lib/gate';
+import { config } from '@dexup/core';
+import { gateAllPass, gateByMarket, gateMissingFill, gateStatus, gradeBands, wilson, type GateRow } from '../src/lib/gate';
 import { engineState, hiddenSignals, scalpResults } from '../src/lib/db/schema';
 import { callRow, insertCalls } from './helpers/calls';
 
@@ -60,6 +61,36 @@ describe('gateStatus', () => {
   });
 });
 
+describe('gate per market (5m and 15m have their own cutoffs)', () => {
+  const saved = config.gradesByKind;
+  afterEach(() => {
+    config.gradesByKind = saved;
+  });
+
+  it('gradeBands reads the market grade table; gateStatus(rows, kind) only counts that market', () => {
+    config.gradesByKind = { '15m': { 'A+': { minP: 0.75, minAgree: 0.75 }, A: { minP: 0.68, minAgree: 0.66 }, B: { minP: 0.6, minAgree: 0.6 } } };
+    expect(gradeBands('15m')).toEqual({ 'A+': [0.75, 1], A: [0.68, 0.75], B: [0.6, 0.68] });
+    expect(gradeBands('5m')).toEqual(gradeBands());
+    const all = [...rows(110, 73, { kind: '5m' }), ...rows(20, 10, { kind: '15m' })];
+    expect(gateStatus(all, '5m').A).toMatchObject({ n: 110, bandLow: 0.64, pass: true });
+    expect(gateStatus(all, '15m').A).toMatchObject({ n: 20, bandLow: 0.68, bandHigh: 0.75, pass: false });
+  });
+
+  it('gateByMarket: each market on its own; all pass only when every grade of both passes', () => {
+    const pass = (kind: string) => (['A+', 'A', 'B'] as const).flatMap((grade) => {
+      const [lo, hi] = gradeBands()[grade];
+      const wins = Math.round(110 * Math.min(0.95, (lo + hi) / 2));
+      return rows(110, wins, { kind, grade, pnlUsd: 0 }).map((r) => ({ ...r, pnlUsd: r.outcome === 'WIN' ? 80 : -100 }));
+    });
+    const g5 = gateByMarket(pass('5m'));
+    expect(g5['5m'].A.pass).toBe(true);
+    expect(g5['15m'].A.n).toBe(0);
+    expect(gateAllPass(g5)).toBe(false);
+    expect(gateAllPass(gateByMarket([...pass('5m'), ...pass('15m')]))).toBe(true);
+    expect(gateMissingFill(gateByMarket([{ kind: '15m', grade: 'B', outcome: 'WIN', pnlUsd: null }]))).toBe(1);
+  });
+});
+
 describe('gateStatus and missing fills', () => {
   it('ROI only over calls with pnl; win rate over all WIN/LOSS; counts the missing fills', () => {
     const g = gateStatus([
@@ -77,8 +108,11 @@ describe('gateStatus and missing fills', () => {
 describe('engine status (feed_health + engine_heartbeat)', () => {
   const NOW = 1_800_000_000_000;
   it('parseHeartbeat accepts only the engine contract', () => {
-    expect(parseHeartbeat({ at: NOW, healthy: true, publicMode: false })).toEqual({ at: NOW, healthy: true, publicMode: false });
-    expect(parseHeartbeat({ at: NOW, healthy: true })).toEqual({ at: NOW, healthy: true, publicMode: null });
+    expect(parseHeartbeat({ at: NOW, healthy: true, publicMode: false, clockOffsetMs: -1250, lateRatio: 0.031 })).toEqual({
+      at: NOW, healthy: true, publicMode: false, clockOffsetMs: -1250, lateRatio: 0.031,
+    });
+    expect(parseHeartbeat({ at: NOW, healthy: true })).toEqual({ at: NOW, healthy: true, publicMode: null, clockOffsetMs: null, lateRatio: null });
+    expect(parseHeartbeat({ at: NOW, healthy: true, clockOffsetMs: 'x', lateRatio: Number.NaN })).toMatchObject({ clockOffsetMs: null, lateRatio: null });
     expect(parseHeartbeat({ at: 'x', healthy: true })).toBeNull();
     expect(parseHeartbeat(null)).toBeNull();
   });
@@ -98,6 +132,13 @@ describe('engine status (feed_health + engine_heartbeat)', () => {
     expect(st).toMatchObject({ online: true, healthy: false, publicMode: true, publicModeSource: 'engine' });
     const off = engineStatus({}, { at: NOW - 15_001, healthy: true, publicMode: false }, NOW, true);
     expect(off.online).toBe(false);
+  });
+
+  it('carries the clock offset and late-trade ratio; flags late trouble above 20%', () => {
+    const hb = (lateRatio: number | null) => ({ at: NOW, healthy: true, publicMode: true, clockOffsetMs: 2400, lateRatio });
+    expect(engineStatus({}, hb(0.05), NOW, false)).toMatchObject({ clockOffsetMs: 2400, lateRatio: 0.05, lateTrouble: false });
+    expect(engineStatus({}, hb(0.25), NOW, false).lateTrouble).toBe(true);
+    expect(engineStatus({}, null, NOW, false)).toMatchObject({ clockOffsetMs: null, lateRatio: null, lateTrouble: false });
   });
 
   it('without a heartbeat: offline, health unknown, PUBLIC_MODE from the web env (labelled)', () => {
@@ -157,7 +198,7 @@ describe('admin API auth', () => {
     vi.doMock('../src/lib/db/client', () => ({ getDb: () => { throw new Error('must not touch the db'); } }));
     for (const r of routes) {
       const mod = await import(`../src/app/api/admin/${r}/route.ts`);
-      expect((await mod.GET(new Request(`http://x/api/admin/${r}`))).status).toBe(403);
+      expect((await mod.GET()).status).toBe(403);
     }
     const { POST } = await import('../src/app/api/admin/killswitch/route');
     const res = await POST(new Request('http://x/api/admin/killswitch', { method: 'POST', body: JSON.stringify({ on: true }) }));
@@ -178,7 +219,7 @@ describe('admin API auth', () => {
   it('signed-out visitors get 403 too', async () => {
     vi.doMock('../src/lib/auth', () => ({ getSessionPlan: async () => ({ userId: null, plan: 'free', isAdmin: false }) }));
     const { GET } = await import('../src/app/api/admin/gate/route');
-    expect((await GET(new Request('http://x/api/admin/gate'))).status).toBe(403);
+    expect((await GET()).status).toBe(403);
   });
 });
 
@@ -203,7 +244,7 @@ describe.skipIf(!process.env.DATABASE_URL)('admin API (db)', () => {
 
   it('kill switch toggles engine_state.kill_switch', async () => {
     const { GET, POST } = await import('../src/app/api/admin/killswitch/route');
-    expect(await (await GET(new Request('http://x'))).json()).toEqual({ on: false });
+    expect(await (await GET()).json()).toEqual({ on: false });
     const post = (body: unknown) => POST(new Request('http://x', {
       method: 'POST', body: JSON.stringify(body), headers: { origin: 'http://x', 'content-type': 'application/json' },
     }));
@@ -215,13 +256,14 @@ describe.skipIf(!process.env.DATABASE_URL)('admin API (db)', () => {
   });
 
   it('gate counts paper calls; scalps and hidden are admin-only data', async () => {
-    const gate = await (await (await import('../src/app/api/admin/gate/route')).GET(new Request('http://x'))).json();
-    expect(gate.grades.A.n).toBe(2);
+    const gate = await (await (await import('../src/app/api/admin/gate/route')).GET()).json();
+    expect(gate.markets['5m'].A.n).toBe(2);
+    expect(gate.markets['15m'].A.n).toBe(0);
     expect(gate.engine).toMatchObject({ online: false, publicMode: false, publicModeSource: 'web env' });
     expect(gate.missingFill).toBe(0);
-    const scalps = await (await (await import('../src/app/api/admin/scalps/route')).GET(new Request('http://x'))).json();
+    const scalps = await (await (await import('../src/app/api/admin/scalps/route')).GET()).json();
     expect(scalps.rows).toEqual([{ grade: 'A', kind: '5m', n: 2, holdPnl: -18.18, missingFill: 0, rules: { '5m-a': { n: 1, pnl: -30 } } }]);
-    const hidden = await (await (await import('../src/app/api/admin/hidden/route')).GET(new Request('http://x'))).json();
+    const hidden = await (await (await import('../src/app/api/admin/hidden/route')).GET()).json();
     expect(hidden.rows).toHaveLength(1);
     expect(hidden.rows[0]).toMatchObject({ grade: 'C', reason: 'grade below B' });
   });

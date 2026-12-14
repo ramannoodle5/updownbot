@@ -1,9 +1,10 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import type { AlertPrefs } from '../../lib/alerts';
 import { cn } from '../../lib/cn';
 import { disablePush, enablePush, pushSupported } from '../../lib/pushClient';
+import { useClientValue } from '../../lib/useStored';
 
 function Toggle({ label, hint, on, disabled, onChange }: {
   label: string; hint?: string; on: boolean; disabled?: boolean; onChange: (on: boolean) => void;
@@ -34,10 +35,9 @@ function Toggle({ label, hint, on, disabled, onChange }: {
 
 /** Sound in this tab, web push (works with the site closed) and an A+-only filter for both. */
 export function AlertSettings({ prefs, onChange }: { prefs: AlertPrefs; onChange: (p: AlertPrefs) => void }) {
-  const [canPush, setCanPush] = useState(false);
+  const canPush = useClientValue(pushSupported, false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => setCanPush(pushSupported()), []);
 
   const setPush = async (on: boolean, aPlusOnly = prefs.aPlusOnly) => {
     setBusy(true);

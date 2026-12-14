@@ -4,11 +4,19 @@ import { SHOWN_GRADES } from '../lib/stats';
 import { signedPct } from '../lib/format';
 import { Card } from './ui/Card';
 import { GradeBadge } from './ui/GradeBadge';
+import { Icon } from './ui/Icon';
+import { gradeBands } from '../lib/gate';
 
-const BANDS = { 'A+': '70%+', A: '64–70%', B: '58–64%' } as const;
+/** "70%+", "64–70%", "58–64%": the shared grade table (both markets' calls are summed here). */
+function bandLabels(): Record<'A+' | 'A' | 'B', string> {
+  const b = gradeBands();
+  const p = (x: number) => Math.round(x * 100);
+  return { 'A+': `${p(b['A+'][0])}%+`, A: `${p(b.A[0])}–${p(b.A[1])}%`, B: `${p(b.B[0])}–${p(b.B[1])}%` };
+}
 
 /** One card per grade: win rate, calls and ROI, straight from the record. */
 export function GradeStats({ summary, compact }: { summary: Summary; compact?: boolean }) {
+  const BANDS = bandLabels();
   return (
     <div className="grid gap-4 sm:grid-cols-3">
       {SHOWN_GRADES.map((g) => {
@@ -30,8 +38,8 @@ export function GradeStats({ summary, compact }: { summary: Summary; compact?: b
               </span>
             </div>
             {!compact ? null : (
-              <Link href={`/results?grade=${encodeURIComponent(g)}`} className="mt-4 inline-block text-xs text-accent-bright hover:underline">
-                See {g} calls →
+              <Link href={`/results?grade=${encodeURIComponent(g)}`} className="mt-4 inline-flex items-center gap-1 text-xs text-accent-bright hover:underline">
+                See {g} calls <Icon name="arrowRight" className="size-3" />
               </Link>
             )}
           </Card>

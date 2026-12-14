@@ -12,7 +12,7 @@ import { cn } from '../../lib/cn';
 import { getDb } from '../../lib/db/client';
 import { publicMode } from '../../lib/env';
 import { marketLabel, pct, usd, utc } from '../../lib/format';
-import { GATE_MIN_CALLS, gateStatus } from '../../lib/gate';
+import { GATE_MIN_CALLS, gateAllPass, gateByMarket, gateMissingFill, MARKETS } from '../../lib/gate';
 import {
   allCallsForAdmin, allScalps, getFeedHealth, getHeartbeat, getKillSwitch, lastHidden, latestModelVersions,
 } from '../../lib/queries/admin';
@@ -43,18 +43,21 @@ async function Admin() {
   const [calls, scalps, hidden, kill, feeds, heartbeat, models] = await Promise.all([
     allCallsForAdmin(db), allScalps(db), lastHidden(db, 100), getKillSwitch(db), getFeedHealth(db), getHeartbeat(db), latestModelVersions(db),
   ]);
-  const gate = gateStatus(calls);
+  const gate = gateByMarket(calls);
   const cal = calibration(calls);
   const hvs = holdVsScalp(calls, scalps);
+  // A dynamic server render (after connection()), once per request: reading the clock here is intended.
+  // eslint-disable-next-line react-hooks/purity
   const now = Date.now();
   const engine = engineStatus(feeds, heartbeat, now, publicMode());
   const live = engine.publicMode;
-  const allPass = Object.values(gate).every((g) => g.pass);
-  const missingFill = Object.values(gate).reduce((n, g) => n + g.missingFill, 0);
+  const allPass = gateAllPass(gate);
+  const missingFill = gateMissingFill(gate);
 
   return (
     <div className="mt-10 flex flex-col gap-6">
       <EngineBanner online={engine.online} healthy={engine.healthy} heartbeatAt={engine.heartbeatAt} now={now} />
+      <ClockRow offsetMs={engine.clockOffsetMs} lateRatio={engine.lateRatio} trouble={engine.lateTrouble} />
       {missingFill > 0 && (
         <p className="rounded-xl border border-border bg-surface px-4 py-3 text-sm text-muted">
           <span className="font-semibold text-text tabular-nums">{missingFill}</span> calls missing entry fill (excluded from ROI).
@@ -107,24 +110,32 @@ async function Admin() {
         }
       >
         <p className="mb-4 text-sm text-muted">
-          Each grade needs ≥ {GATE_MIN_CALLS} settled calls (paper calls count), a 90% Wilson interval that overlaps its band, and positive ROI.
+          Each grade of each market needs ≥ {GATE_MIN_CALLS} settled calls (paper calls count), a 90% Wilson interval that overlaps
+          that market&apos;s band, and positive ROI.
           {' '}ROI counts only calls with a 10 s entry fill.
           {live && !allPass && <span className="font-semibold text-down"> PUBLIC_MODE is on but the gate does not pass.</span>}
         </p>
-        <Table head={['Grade', 'Calls', 'Won', '90% interval', 'Band', 'ROI', 'No fill', 'Gate']}>
-          {Object.entries(gate).map(([g, s]) => (
-            <tr key={g} className="border-t border-border/50">
-              <Td className="font-semibold text-text">{g}</Td>
-              <Td>{s.n}<span className="text-muted"> / {GATE_MIN_CALLS}</span></Td>
-              <Td>{s.n ? pct(s.winRate) : '—'}</Td>
-              <Td>{s.n ? `${pct(s.wilsonLow)}–${pct(s.wilsonHigh)}` : '—'}</Td>
-              <Td className="text-muted">{pct(s.bandLow)}–{pct(s.bandHigh)}</Td>
-              <Td className={s.roiPct > 0 ? 'text-accent-bright' : s.roiPct < 0 ? 'text-down' : ''}>{s.n ? `${s.roiPct.toFixed(1)}%` : '—'}</Td>
-              <Td className={s.missingFill ? 'text-down' : 'text-muted'}>{s.missingFill}</Td>
-              <Td className={s.pass ? 'font-semibold text-accent-bright' : 'text-down'}>{s.pass ? 'Pass' : 'Not yet'}</Td>
-            </tr>
+        <div className="grid gap-6 xl:grid-cols-2">
+          {MARKETS.map((k) => (
+            <div key={k} data-testid={`gate-${k}`}>
+              <h3 className="mb-2 text-sm font-semibold text-text">{marketLabel(k)}</h3>
+              <Table head={['Grade', 'Calls', 'Won', '90% interval', 'Band', 'ROI', 'No fill', 'Gate']}>
+                {Object.entries(gate[k]).map(([g, s]) => (
+                  <tr key={g} className="border-t border-border/50">
+                    <Td className="font-semibold text-text">{g}</Td>
+                    <Td>{s.n}<span className="text-muted"> / {GATE_MIN_CALLS}</span></Td>
+                    <Td>{s.n ? pct(s.winRate) : '—'}</Td>
+                    <Td>{s.n ? `${pct(s.wilsonLow)}–${pct(s.wilsonHigh)}` : '—'}</Td>
+                    <Td className="text-muted">{pct(s.bandLow)}–{pct(s.bandHigh)}</Td>
+                    <Td className={s.roiPct > 0 ? 'text-accent-bright' : s.roiPct < 0 ? 'text-down' : ''}>{s.n ? `${s.roiPct.toFixed(1)}%` : '—'}</Td>
+                    <Td className={s.missingFill ? 'text-down' : 'text-muted'}>{s.missingFill}</Td>
+                    <Td className={s.pass ? 'font-semibold text-accent-bright' : 'text-down'}>{s.pass ? 'Pass' : 'Not yet'}</Td>
+                  </tr>
+                ))}
+              </Table>
+            </div>
           ))}
-        </Table>
+        </div>
       </Section>
 
       <div className="grid gap-6 lg:grid-cols-2">
@@ -210,6 +221,29 @@ function EngineBanner({ online, healthy, heartbeatAt, now }: { online: boolean; 
         </span>
       </span>
       <span className="tabular-nums text-muted">{seen}</span>
+    </div>
+  );
+}
+
+/** The engine's clock offset vs the exchanges and its late-trade share (from the heartbeat). */
+function ClockRow({ offsetMs, lateRatio, trouble }: { offsetMs: number | null; lateRatio: number | null; trouble: boolean }) {
+  if (offsetMs === null && lateRatio === null) return null;
+  return (
+    <div
+      data-testid="engine-clock"
+      role={trouble ? 'alert' : undefined}
+      className={cn(
+        'flex flex-wrap items-center justify-between gap-2 rounded-xl border px-4 py-3 text-sm',
+        trouble ? 'border-down/50 bg-down/10' : 'border-border bg-surface',
+      )}
+    >
+      <span className={trouble ? 'font-semibold text-down' : 'text-muted'}>
+        {trouble ? 'Dropping late trades: check the server clock (sync it with NTP)' : 'Clock and late trades'}
+      </span>
+      <span className="tabular-nums text-muted">
+        clock offset {offsetMs === null ? '—' : `${offsetMs > 0 ? '+' : ''}${offsetMs} ms`}
+        {' · '}late trades {lateRatio === null ? '—' : pct(lateRatio, 1)}
+      </span>
     </div>
   );
 }

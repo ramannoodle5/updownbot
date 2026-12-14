@@ -1,4 +1,5 @@
 import { cn } from '../../lib/cn';
+import { Icon } from './Icon';
 
 export type Dir = 'UP' | 'DOWN';
 
@@ -17,7 +18,7 @@ export function DirectionPill({ dir, size = 'md', className }: { dir: Dir; size?
         className,
       )}
     >
-      <span aria-hidden="true">{up ? '▲' : '▼'}</span>
+      <Icon name={up ? 'arrowUp' : 'arrowDown'} weight={3} />
       <span>{dir}</span>
     </span>
   );

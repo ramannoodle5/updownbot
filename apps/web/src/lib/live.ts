@@ -1,6 +1,6 @@
-import { resample, type Bar, type MarketKind, type MarketWindow, type PublishedCall } from '@dexup/core';
+import { resample, type Bar, type Direction, type MarketKind, type MarketWindow, type PublishedCall } from '@dexup/core';
 import { useEffect, useMemo, useReducer, useState } from 'react';
-import type { LiveMessage, Plan, ResultSummary, ServerMessage, WindowInfo } from '../../../engine/src/bus.ts';
+import type { LiveMessage, Plan, ResultSummary, WindowInfo } from '../../../engine/src/bus.ts';
 import { LiveConnection, type GatewayMessage, type LiveStatus } from './liveSocket';
 import { createSupabaseBrowser } from './supabase/client';
 
@@ -10,8 +10,10 @@ export { backoffMs } from './liveSocket';
 export type Outcome = ResultSummary['outcome'];
 /** A scan, with the time this tab received it (epoch ms) so a stale Polymarket price can be hidden. */
 export type ScanMessage = Extract<LiveMessage, { t: 'scan' }> & { receivedMs?: number };
-/** What the reducer takes: a gateway message (scans stamped on receipt). */
-export type LiveAction = GatewayMessage | ScanMessage;
+/** A result, with the time this tab received it (epoch ms), so the panel can show it for a few seconds. */
+export type ResultMessage = Extract<LiveMessage, { t: 'result' }> & { receivedMs?: number };
+/** What the reducer takes: a gateway message (scans and results stamped on receipt). */
+export type LiveAction = GatewayMessage | ScanMessage | ResultMessage;
 /** The gateway's plan for this socket. `none`: no active subscription (the socket is then closed). */
 export type LivePlan = Plan | 'none';
 
@@ -20,6 +22,8 @@ export interface CallState {
   call: PublishedCall;
   public: boolean;
   outcome: Outcome | null;
+  /** When this tab received the outcome live (epoch ms); unset when it came with a snapshot. */
+  outcomeMs?: number;
 }
 
 export interface LiveEvent {
@@ -175,7 +179,8 @@ export function reduceLive(s: LiveState, msg: LiveAction): LiveState {
         if (known && known.outcome === msg.outcome) return s;
         return { ...s, results: addResult(s.results, { ...msg.summary, outcome: msg.outcome }) };
       }
-      const c = { ...s.calls[i]!, outcome: msg.outcome };
+      const receivedMs = 'receivedMs' in msg ? msg.receivedMs : undefined;
+      const c: CallState = { ...s.calls[i]!, outcome: msg.outcome, ...(receivedMs !== undefined ? { outcomeMs: receivedMs } : {}) };
       const prev = s.results.find((r) => r.id === msg.callId);
       const row = msg.summary ?? (prev ? { ...prev, outcome: msg.outcome } : summaryOf(c, msg.outcome));
       return { ...s, calls: s.calls.with(i, c), results: addResult(s.results, { ...row, outcome: msg.outcome }) };
@@ -202,6 +207,8 @@ export interface LiveView {
   calls: CallState[];
   results: ResultSummary[];
   scan: ScanMessage | null;
+  /** Direction of each market's call for its current window, if any (for the market tabs). */
+  callByKind: Partial<Record<MarketKind, Direction>>;
 }
 
 export function selectLive(s: LiveState, kind: MarketKind): LiveView {
@@ -223,7 +230,17 @@ export function selectLive(s: LiveState, kind: MarketKind): LiveView {
     calls: s.calls,
     results: s.results,
     scan: s.scan[kind] ?? null,
+    callByKind: callByKind(s),
   };
+}
+
+function callByKind(s: LiveState): Partial<Record<MarketKind, Direction>> {
+  const out: Partial<Record<MarketKind, Direction>> = {};
+  for (const [k, w] of Object.entries(s.windows) as [MarketKind, WindowInfo][]) {
+    const c = s.calls.find((x) => x.call.window.slug === w.window.slug);
+    if (c) out[k] = c.call.direction;
+  }
+  return out;
 }
 
 /** The signed-in user's Supabase access token, or null (the gateway refuses anonymous sockets unless LOCAL_VIEWER=admin). */
@@ -258,7 +275,7 @@ export function useLive(kind: MarketKind, url: string): LiveHook {
       url,
       getToken: accessToken,
       onMessage: (msg) => {
-        dispatch(msg.t === 'scan' ? { ...msg, receivedMs: Date.now() } : msg);
+        dispatch(msg.t === 'scan' || msg.t === 'result' ? { ...msg, receivedMs: Date.now() } : msg);
         if (msg.t === 'callout') setFresh((f) => [...f.slice(-19), msg.call.id]);
       },
       onStatus: setStatus,

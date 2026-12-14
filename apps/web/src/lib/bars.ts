@@ -158,10 +158,14 @@ interface KV {
   setItem(k: string, v: string): void;
 }
 
+/** A stored interval, or the default (1m) when it is missing or unknown. */
+export function parseInterval(v: string | null | undefined): ChartInterval {
+  return (CHART_INTERVALS as readonly string[]).includes(v ?? '') ? (v as ChartInterval) : DEFAULT_INTERVAL;
+}
+
 export function loadInterval(storage: KV | null | undefined): ChartInterval {
   try {
-    const v = storage?.getItem(INTERVAL_KEY);
-    return (CHART_INTERVALS as readonly string[]).includes(v ?? '') ? (v as ChartInterval) : DEFAULT_INTERVAL;
+    return parseInterval(storage?.getItem(INTERVAL_KEY));
   } catch {
     return DEFAULT_INTERVAL;
   }

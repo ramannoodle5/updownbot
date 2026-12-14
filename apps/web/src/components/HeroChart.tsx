@@ -1,6 +1,7 @@
 import type { PublicCall } from '../lib/queries/public';
 import type { MiniBar } from '../lib/queries/market';
 import { sparkline } from '../lib/sparkline';
+import { Icon } from './ui/Icon';
 
 const W = 640;
 const H = 240;
@@ -54,13 +55,22 @@ export function HeroChart({ bars, calls }: { bars: MiniBar[]; calls: PublicCall[
           const up = c.direction === 'UP';
           const color = up ? 'var(--color-accent-bright)' : 'var(--color-down)';
           const my = up ? y + 16 : y - 16;
+          const settled = c.outcome === 'WIN' || c.outcome === 'LOSS';
           return (
             <g key={c.id}>
               <line x1={x} x2={x} y1={y} y2={my} style={{ stroke: color }} strokeOpacity={0.5} />
               <path d={up ? `M${x},${my - 6} l6,10 h-12 Z` : `M${x},${my + 6} l6,-10 h-12 Z`} style={{ fill: color }} />
-              <text x={x} y={up ? my + 18 : my - 10} textAnchor="middle" fontSize="11" fontWeight="700" style={{ fill: color }}>
-                {c.grade}{c.outcome === 'WIN' ? ' ✓' : c.outcome === 'LOSS' ? ' ✗' : ''}
+              <text x={settled ? x - 1 : x} y={up ? my + 18 : my - 10} textAnchor={settled ? 'end' : 'middle'} fontSize="11" fontWeight="700" style={{ fill: color }}>
+                {c.grade}
               </text>
+              {settled ? (
+                <Icon
+                  name={c.outcome === 'WIN' ? 'check' : 'x'}
+                  label={c.outcome === 'WIN' ? 'won' : 'lost'}
+                  x={x + 1} y={(up ? my + 18 : my - 10) - 9} width={10} height={10} weight={3}
+                  style={{ color }}
+                />
+              ) : null}
             </g>
           );
         })}

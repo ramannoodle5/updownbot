@@ -36,11 +36,18 @@ test('dashboard renders tabs, chart canvas, and panel with fake gateway callout'
   await expect(markers(page)).toHaveAttribute('data-price-to-beat', / est$/);
   await expect(page.getByText(DISCLAIMER).first()).toBeVisible();
 
-  // Pro, no call yet: scanning with a live agreement meter.
+  // Pro, no call yet: a plain "no call" panel; even a strong read never looks like a call.
   const w = windowOf('5m');
-  gw.send({ t: 'scan', kind: '5m', agree: 21, total: 31, direction: 'UP', grade: 'B', askUp: 0.55, askDown: 0.47 });
-  await expect(page.getByText('Scanning… no call worth taking yet')).toBeVisible();
-  await expect(page.getByText('21 / 31 indicators')).toBeVisible();
+  gw.send({ t: 'scan', kind: '5m', agree: 30, total: 31, direction: 'DOWN', grade: 'A+', askUp: 0.55, askDown: 0.47, p: 0.97, warming: true,
+    warmup: { bars1s: 900, need1s: 900, bars1m: 23, need1m: 60 } });
+  const scanning = page.getByTestId('scanning-panel');
+  await expect(scanning.getByRole('heading', { name: 'No call yet for this window' })).toBeVisible();
+  await expect(scanning.getByTestId('no-call-reason')).toHaveText('Warming up: 23 of 60 minutes collected (about 37 min left)');
+  await expect(scanning.getByText('30 / 31 indicators')).toBeVisible();
+  await expect(scanning.locator(':scope > :not([data-testid=admin-read])').getByText(/97%|DOWN|A\+|Lean|Win chance/)).toHaveCount(0);
+  // Pro has no admin box; an admin (or a local dev session) gets it collapsed at the bottom.
+  const box = scanning.getByTestId('admin-read');
+  if (await box.count()) await expect(box).not.toHaveAttribute('open', /.*/);
 
   for (let i = 0; i < 3; i++) gw.send({ t: 'bar', kind: '1s', bar: gw.nextBar() });
 
@@ -48,16 +55,27 @@ test('dashboard renders tabs, chart canvas, and panel with fake gateway callout'
   gw.send({ t: 'callout', call: callFor(w), public: true });
   const panel = page.getByTestId('callout-panel');
   await expect(panel).toBeVisible();
+  await expect(panel.getByRole('heading', { name: 'CALL: UP' })).toBeVisible();
+  await expect(panel.getByTestId('call-sentence')).toHaveText(/^Bitcoin finishes AT OR ABOVE \$[\d,]+\.\d\d at \d{1,2}:\d\d [AP]M$/);
+  await expect(panel.getByTestId('locked-chip')).toHaveText('Locked in · holds to settle');
   await expect(panel.getByText('worth it up to 64¢')).toBeVisible();
   await expect(panel.getByText('win chance 72%')).toBeVisible();
-  await expect(panel.getByTestId('poly-now')).toContainText('55¢ ✓');
+  await expect(panel.getByTestId('poly-now')).toContainText('55¢');
+  await expect(panel.getByTestId('poly-now').getByRole('img', { name: 'worth it' })).toBeVisible();
+  // One call per window: nothing else on the page reads as scanning or as a second read.
+  await expect(page.getByTestId('scanning-panel')).toHaveCount(0);
+  await expect(page.getByText(/scanning|no call yet/i)).toHaveCount(0);
+  await expect(page.getByRole('tab', { name: 'BTC 5m' })).toHaveAttribute('data-call', 'UP');
+  await expect(page.getByRole('tab', { name: 'BTC 15m' })).not.toHaveAttribute('data-call', /.+/);
   await expect(panel.getByText('27 / 31 indicators')).toBeVisible();
   await expect(panel.getByRole('link', { name: /Open on Polymarket/ })).toHaveAttribute('href', `https://polymarket.com/event/${w.slug}`);
   await expect(markers(page)).toHaveAttribute('data-markers', 'A ✅|A+');
 
   // The price moves past the limit.
   gw.send({ t: 'scan', kind: '5m', agree: 25, total: 31, direction: 'UP', grade: 'A', askUp: 0.7, askDown: 0.31 });
-  await expect(panel.getByTestId('poly-now')).toContainText('70¢ ✗');
+  await expect(panel.getByTestId('poly-now')).toContainText('70¢');
+  await expect(panel.getByTestId('poly-now').getByRole('img', { name: 'too high' })).toBeVisible();
+  await expect(page.getByText(/scanning|no call yet/i)).toHaveCount(0); // a new scan is not a new read
 
   // Momentum turns.
   gw.send({ t: 'event', callId: w.slug, type: 'WARNING', value: 0.41 });
@@ -80,8 +98,26 @@ test('dashboard renders tabs, chart canvas, and panel with fake gateway callout'
   // The other market keeps its own panel; the URL follows the tab.
   await page.getByRole('tab', { name: 'BTC 15m' }).click();
   await expect(page).toHaveURL(/\?m=15m$/);
-  await expect(page.getByText('Scanning… no call worth taking yet')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'No call yet for this window' })).toBeVisible();
   await expect(markers(page)).toHaveAttribute('data-markers', '');
+});
+
+test('after the window closes: the same call waits for its result, then Won for ~10 s, then the next window', async ({ page }) => {
+  const now = Math.floor(Date.now() / 1000);
+  const prev = windowOf('5m', windowOf('5m', now).start - 1);
+  gw.calls = [{ call: callFor(prev, { direction: 'DOWN', publishedSec: prev.start + 40 }), public: true, events: [] }];
+  await open(page);
+  const settled = page.getByTestId('settled-panel');
+  await expect(settled).toHaveAttribute('data-state', 'settling');
+  await expect(settled).toContainText('Window closed: waiting for the result');
+  await expect(settled.getByTestId('call-headline')).toContainText('CALL: DOWN');
+  await expect(page.getByText(/scanning|no call yet/i)).toHaveCount(0);
+  gw.send({ t: 'result', callId: prev.slug, outcome: 'WIN', summary: resultFor(prev, 'WIN', { direction: 'DOWN' }) });
+  await expect(settled).toHaveAttribute('data-outcome', 'WIN');
+  await expect(settled.getByRole('heading', { name: 'Won' })).toBeVisible();
+  // About 10 s later the panel is back to the current window.
+  await expect(page.getByRole('heading', { name: 'No call yet for this window' })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId('next-window')).toContainText('Next window starts in');
 });
 
 test('a non-subscriber is refused by the gateway (4402): the subscription notice, no live data', async ({ page }) => {
@@ -133,6 +169,11 @@ test('on a phone the chart stacks above the panel and nothing overflows', async 
   const chart = await page.getByTestId('live-chart').boundingBox();
   const box = await panel.boundingBox();
   expect(chart!.y + chart!.height).toBeLessThanOrEqual(box!.y);
+  // The call is still the first thing on a phone: a one-line strip above the chart, linking to the panel.
+  const strip = page.getByTestId('call-strip');
+  await expect(strip).toContainText('CALL: UP');
+  expect((await strip.boundingBox())!.y).toBeLessThan(chart!.y);
+  await expect(strip).toHaveAttribute('href', '#live-call');
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   expect(overflow).toBeLessThanOrEqual(0);
 });
@@ -154,28 +195,46 @@ test('every interval draws real candles from the socket, and the choice survives
 // Screenshots for review: SHOTS=1 npx playwright test dashboard (written to <repo>/screenshots, gitignored).
 test('screenshots', async ({ browser }) => {
   test.skip(!process.env.SHOTS, 'set SHOTS=1 to take screenshots');
+  test.setTimeout(120_000);
   const out = resolve(__dirname, '../../../screenshots');
   mkdirSync(out, { recursive: true });
   const w = windowOf('5m');
-  gw.results = [
-    resultFor(windowOf('5m', w.start - 300), 'WIN', { grade: 'A+' }),
+  const prev = windowOf('5m', w.start - 1);
+  const history = [
+    resultFor(windowOf('5m', w.start - 600), 'WIN', { grade: 'A+' }),
     resultFor(windowOf('5m', w.start - 1200), 'LOSS', { direction: 'DOWN', grade: 'B' }),
     resultFor(windowOf('5m', w.start - 2400), 'WIN'),
     resultFor(windowOf('5m', w.start - 3600), 'WIN', { direction: 'DOWN' }),
   ];
-  for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mobile', { width: 390, height: 844 }]] as const) {
-    for (const state of ['scanning', 'call'] as const) {
+  const strongWarmup = {
+    t: 'scan', kind: '5m', agree: 30, total: 31, direction: 'DOWN', grade: 'A+', askUp: 0.5, askDown: 0.5, p: 0.97, warming: true,
+    warmup: { bars1s: 900, need1s: 900, bars1m: 23, need1m: 60 },
+  } as const;
+  for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mobile', { width: 375, height: 812 }]] as const) {
+    for (const state of ['nocall', 'call', 'settled'] as const) {
       gw.plan = 'pro';
+      gw.results = history;
+      gw.calls = state === 'settled'
+        ? [{ call: callFor(prev, { direction: 'DOWN', grade: 'A', p: 0.68, maxPrice: 0.6, priceToBeat: 101_180.42, publishedSec: prev.start + 40 }), public: true, events: [] }]
+        : [];
       const ctx = await browser.newContext({ viewport, colorScheme: 'dark' });
       const page = await ctx.newPage();
       await open(page);
-      gw.send({ t: 'scan', kind: '5m', agree: 27, total: 31, direction: 'UP', grade: 'A+', askUp: 0.55, askDown: 0.46 });
-      if (state === 'call') {
-        gw.send({ t: 'callout', call: callFor(w, { publishedSec: Math.max(w.start + 5, Math.floor(Date.now() / 1000) - 60) }), public: true });
+      if (state === 'nocall') {
+        gw.send(strongWarmup);
+        await expect(page.getByTestId('no-call-reason')).toContainText('Warming up');
+      } else if (state === 'call') {
+        gw.send({ t: 'scan', kind: '5m', agree: 27, total: 31, direction: 'DOWN', grade: 'A+', askUp: 0.46, askDown: 0.55, p: 0.74 });
+        gw.send({ t: 'callout', call: callFor(w, { direction: 'DOWN', priceToBeat: 101_180.42, publishedSec: Math.max(w.start + 5, Math.floor(Date.now() / 1000) - 60) }), public: true });
         await expect(page.getByTestId('callout-panel')).toBeVisible();
+      } else {
+        gw.send({ t: 'result', callId: prev.slug, outcome: 'WIN', summary: resultFor(prev, 'WIN', { direction: 'DOWN', grade: 'A' }) });
+        await expect(page.getByTestId('settled-panel')).toHaveAttribute('data-outcome', 'WIN');
       }
       await page.waitForTimeout(600);
-      await page.screenshot({ path: resolve(out, `app-${state}-${label}.png`), fullPage: true });
+      // The live no-call state is shot against the running dev server; this one is the owner's warm-up case.
+      const name = state === 'nocall' ? `panel-nocall-warmup-${label}` : `panel-${state}-${label}`;
+      await page.screenshot({ path: resolve(out, `${name}.png`), fullPage: true });
       await ctx.close();
     }
   }

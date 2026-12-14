@@ -11,8 +11,8 @@ export function formatMmSs(sec: number): string {
   return `${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
 }
 
-/** Live countdown to a unix time (seconds). Turns rose in the last 60 s. */
-export function Countdown({ toSec, className }: { toSec: number; className?: string }) {
+/** Live countdown to a unix time (seconds). Turns rose in the last 60 s, unless `calm`. */
+export function Countdown({ toSec, className, calm }: { toSec: number; className?: string; calm?: boolean }) {
   // "Now" is read in an effect so the server render never bakes in a time.
   const [nowSec, setNowSec] = useState<number | null>(null);
   useEffect(() => {
@@ -23,7 +23,7 @@ export function Countdown({ toSec, className }: { toSec: number; className?: str
   }, []);
 
   const left = nowSec === null ? null : Math.max(0, toSec - nowSec);
-  const urgent = left !== null && left < 60;
+  const urgent = !calm && left !== null && left < 60;
   return (
     <span role="timer" aria-live="off" className={cn('tabular-nums font-semibold', urgent ? 'text-down' : 'text-text', className)}>
       {left === null ? '--:--' : formatMmSs(left)}
