@@ -48,6 +48,8 @@ function barTrades(b: Bar, seq: { n: number }): Trade[] {
 
 type Call = { fn: string; args: unknown[] };
 
+const LAST_SEEN = { 'binance-fut': 1, 'binance-spot': null, coinbase: 2, bybit: null };
+
 interface RepoOpts {
   killSwitch?: boolean;
   failAll?: boolean;
@@ -76,6 +78,8 @@ function fakeRepo(opts: RepoOpts = {}) {
     recentBars1s: rec('recentBars1s', []),
     calloutById: rec('calloutById', (id) => (opts.existing && opts.existing.id === id ? opts.existing : null)),
     calloutEventTypes: rec('calloutEventTypes', opts.existingEvents ?? []),
+    setFeedHealth: rec('setFeedHealth', undefined),
+    setEngineHeartbeat: rec('setEngineHeartbeat', undefined),
   };
   const of = (fn: string) => calls.filter((c) => c.fn === fn).map((c) => c.args);
   return { repo, calls, of };
@@ -102,6 +106,7 @@ function setup(opts: {
   chainlink?: (tsSec: number) => number | null;
   asks?: Level[];
   bid?: number;
+  healthy?: boolean;
 } = {}) {
   const hub = new EventEmitter<FeedHubEvents>();
   const bus = new Bus();
@@ -119,7 +124,7 @@ function setup(opts: {
   let clockSec = 0;
   const runner = new Runner({
     hub,
-    health: { healthy: () => true },
+    health: { healthy: () => opts.healthy ?? true, lastSeen: () => LAST_SEEN },
     books,
     chainlink: { valueAt: opts.chainlink ?? (() => null) },
     waitForMarket: async (window, { signal }) => {
@@ -228,7 +233,7 @@ describe('Runner', () => {
     await r.runner.flush();
     expect(r.db.of('setEntryFill')).toEqual([]);
     expect(r.entryFills).toEqual([]);
-    expect(r.logs.some((l) => /entry fill/.test(l))).toBe(true);
+    expect(r.logs.filter((l) => /WARNING entry fill .* not recorded/.test(l))).toHaveLength(r.scheduled.length);
     r.runner.stop();
   });
 
@@ -308,6 +313,33 @@ describe('Runner', () => {
     expect(minutes.at(-1)).toBe(OPEN - 60);
     expect(minutes).not.toContain(OPEN);
     r.runner.stop();
+  });
+
+  it('persists feed health and the engine heartbeat every 5 s', async () => {
+    const r = setup({ publicMode: true });
+    await r.play(flat(1200), OPEN, OPEN + 12);
+    expect(r.db.of('setFeedHealth')).toEqual([[LAST_SEEN], [LAST_SEEN], [LAST_SEEN]]); // OPEN, +5, +10
+    expect(r.db.of('setEngineHeartbeat')).toEqual([
+      [{ at: OPEN * 1000, healthy: true, publicMode: true }],
+      [{ at: (OPEN + 5) * 1000, healthy: true, publicMode: true }],
+      [{ at: (OPEN + 10) * 1000, healthy: true, publicMode: true }],
+    ]);
+    r.runner.stop();
+
+    // healthy = feeds healthy && kill switch off.
+    for (const o of [{ killSwitch: true }, { healthy: false }]) {
+      const k = setup(o);
+      await k.play(flat(1200), OPEN, OPEN);
+      expect(k.db.of('setEngineHeartbeat')).toEqual([[{ at: OPEN * 1000, healthy: false, publicMode: false }]]);
+      k.runner.stop();
+    }
+
+    // DB errors are logged only.
+    const f = setup({ repo: { fail: ['setFeedHealth', 'setEngineHeartbeat'] } });
+    await f.play(flat(1200), OPEN, OPEN + 5);
+    expect(f.logs.filter((l) => /db (setFeedHealth|setEngineHeartbeat) failed/.test(l)).length).toBe(4);
+    expect(f.msgs.filter((m) => m.t === 'window').length).toBeGreaterThan(0);
+    f.runner.stop();
   });
 
   it('health is emitted only when it changes', async () => {

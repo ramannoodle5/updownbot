@@ -1,4 +1,4 @@
-import type { PublishedCall } from '@dexup/core';
+import type { PublishedCall, Venue } from '@dexup/core';
 import { and, asc, desc, eq, gte, isNotNull, isNull, lt, lte, sql } from 'drizzle-orm';
 import type { Db } from './client.ts';
 import {
@@ -38,7 +38,10 @@ export async function setEntryFill(db: Db, id: string, price: number, at: Date):
 }
 
 /** Returns true if this call set the outcome; a repeat call is a no-op returning false. */
-export async function resolveCallout(db: Db, id: string, outcome: 'WIN' | 'LOSS' | 'VOID', pnlUsd: number): Promise<boolean> {
+/** `pnlUsd` is null when the call has no 10 s entry fill (ROI is never computed from another price). */
+export async function resolveCallout(
+  db: Db, id: string, outcome: 'WIN' | 'LOSS' | 'VOID', pnlUsd: number | null,
+): Promise<boolean> {
   const r = await db.update(callouts).set({ outcome, pnlUsd, resolvedAt: new Date() })
     .where(and(eq(callouts.id, id), isNull(callouts.outcome))).returning({ id: callouts.id });
   return r.length > 0;
@@ -102,6 +105,29 @@ export async function insertDailyHash(db: Db, row: typeof dailyHashes.$inferInse
 export async function lastDailyHash(db: Db): Promise<typeof dailyHashes.$inferSelect | null> {
   const r = await db.select().from(dailyHashes).orderBy(sql`${dailyHashes.day} desc`).limit(1);
   return r[0] ?? null;
+}
+
+export interface EngineHeartbeat {
+  /** epoch ms */
+  at: number;
+  /** Feeds healthy and kill switch off: callouts can be published. */
+  healthy: boolean;
+  publicMode: boolean;
+}
+
+async function setEngineState(db: Db, key: string, value: unknown): Promise<void> {
+  await db.insert(engineState).values({ key, value })
+    .onConflictDoUpdate({ target: engineState.key, set: { value: sql`excluded.value` } });
+}
+
+/** engine_state `feed_health`: last message epoch ms per venue (null = never seen). */
+export async function setFeedHealth(db: Db, lastSeen: Record<Venue, number | null>): Promise<void> {
+  await setEngineState(db, 'feed_health', lastSeen);
+}
+
+/** engine_state `engine_heartbeat`. */
+export async function setEngineHeartbeat(db: Db, hb: EngineHeartbeat): Promise<void> {
+  await setEngineState(db, 'engine_heartbeat', hb);
 }
 
 export async function getKillSwitch(db: Db): Promise<boolean> {

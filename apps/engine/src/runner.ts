@@ -1,12 +1,13 @@
 import type { EventEmitter } from 'node:events';
 import {
   type Bar, type BookSnapshot, type DerivSnapshot, type EngineEvent, type Evaluation, type MarketKind,
-  type MarketWindow, type ModelSpec, type PublishedCall, type Trade, type WindowState,
+  type MarketWindow, type ModelSpec, type PublishedCall, type Trade, type Venue, type WindowState,
   BarAggregator, avgFill, buildContext, config, evaluate, initWindow, resample, stepWindow, twap60, windowFor, worthIt,
 } from '@dexup/core';
 import { loadModel } from '@dexup/core/node';
-import type { BarRow, CalloutRow, insertHidden } from './db/repo.ts';
+import type { BarRow, CalloutRow, EngineHeartbeat, insertHidden } from './db/repo.ts';
 import type { ActiveCall, Bus, WindowInfo } from './bus.ts';
+import type { Health } from './feeds/health.ts';
 import type { FeedHubEvents } from './feeds/hub.ts';
 import type { ClobBooks } from './polymarket/clob.ts';
 import type { MarketTokens } from './polymarket/gamma.ts';
@@ -16,6 +17,8 @@ import type { ChainlinkTwap } from './polymarket/rtds.ts';
 export const MAX_BARS = 18_000;
 /** The kill switch is read from the database at most this often. */
 export const KILL_SWITCH_EVERY_SEC = 5;
+/** Feed health and the heartbeat are written to engine_state this often. */
+export const STATE_EVERY_SEC = 5;
 const KINDS: readonly MarketKind[] = ['5m', '15m'];
 
 export type HiddenRow = Parameters<typeof insertHidden>[1];
@@ -33,6 +36,10 @@ export interface RunnerRepo {
   /** The call already on record for a window (id = slug), e.g. published before a restart. */
   calloutById(id: string): Promise<CalloutRow | null>;
   calloutEventTypes(calloutId: string): Promise<('WARNING' | 'LOCK_IN')[]>;
+  /** engine_state `feed_health`: last message epoch ms per venue. */
+  setFeedHealth(lastSeen: Record<Venue, number | null>): Promise<void>;
+  /** engine_state `engine_heartbeat`. */
+  setEngineHeartbeat(hb: EngineHeartbeat): Promise<void>;
 }
 
 export interface CalloutContext {
@@ -59,7 +66,7 @@ export interface RunnerHooks {
 export interface RunnerDeps {
   /** Exchange feeds. Health marking is done by the hub itself (it knows which trades are live). */
   hub: EventEmitter<FeedHubEvents>;
-  health: { healthy(nowMs: number): boolean };
+  health: Pick<Health, 'healthy' | 'lastSeen'>;
   books: Pick<ClobBooks, 'track' | 'bestAsk' | 'bestBid' | 'asks'>;
   chainlink: Pick<ChainlinkTwap, 'valueAt'>;
   /** Resolves with the window's tokens once listed, or null if aborted / the window ended. */
@@ -115,6 +122,7 @@ export class Runner {
   /** Fails closed: on until the first successful read. */
   private killSwitch = true;
   private killReadSec: number | null = null;
+  private stateWriteSec: number | null = null;
   private readonly pending = new Set<Promise<void>>();
 
   private readonly publicMode: boolean;
@@ -165,6 +173,7 @@ export class Runner {
       }
       await this.refreshKillSwitch(nowSec);
       const feedsHealthy = healthy && !this.killSwitch;
+      this.writeEngineState(nowSec, feedsHealthy);
       for (const kind of KINDS) {
         try {
           await this.stepKind(kind, nowSec, feedsHealthy);
@@ -231,6 +240,17 @@ export class Runner {
     let i = this.bars.length;
     while (i > 0 && this.bars[i - 1]!.t >= fromSec) i--;
     return this.bars.slice(i);
+  }
+
+  /** Every STATE_EVERY_SEC: feed health and the heartbeat to engine_state (for /admin and /status). */
+  private writeEngineState(nowSec: number, healthy: boolean): void {
+    if (this.stateWriteSec !== null && nowSec - this.stateWriteSec < STATE_EVERY_SEC) return;
+    this.stateWriteSec = nowSec;
+    const repo = this.deps.repo;
+    const lastSeen = this.deps.health.lastSeen();
+    const hb: EngineHeartbeat = { at: this.nowMs(), healthy, publicMode: this.publicMode };
+    this.track('setFeedHealth', () => repo.setFeedHealth(lastSeen));
+    this.track('setEngineHeartbeat', () => repo.setEngineHeartbeat(hb));
   }
 
   private async refreshKillSwitch(nowSec: number): Promise<void> {
@@ -423,7 +443,7 @@ export class Runner {
     try {
       const fill = avgFill(this.deps.books.asks(tokenId), config.entryStakeUsd);
       if (!fill) {
-        this.log(`entry fill ${call.id}: book too thin for $${config.entryStakeUsd}, not recorded`);
+        this.log(`WARNING entry fill ${call.id} not recorded: book too thin for $${config.entryStakeUsd} (no ROI for this call)`);
         return;
       }
       const at = new Date(this.nowMs());
@@ -431,11 +451,11 @@ export class Runner {
       try {
         stored = await this.deps.repo.setEntryFill(call.id, fill.avgPrice, at);
       } catch (err) {
-        this.log(`db setEntryFill failed: ${errMsg(err)}`);
+        this.log(`WARNING entry fill ${call.id} not recorded: db setEntryFill failed: ${errMsg(err)}`);
       }
       if (stored) this.hook('onEntryFill', () => this.hooks.onEntryFill?.(call.id, fill.avgPrice));
     } catch (err) {
-      this.log(`entry fill ${call.id}: ${errMsg(err)}`);
+      this.log(`WARNING entry fill ${call.id} not recorded: ${errMsg(err)}`);
     }
   }
 

@@ -52,6 +52,8 @@ function bindRepo(db: Db): RunnerRepo {
     insertBar1m: (bar) => repo.insertBar1m(db, bar),
     getKillSwitch: () => repo.getKillSwitch(db),
     recentBars1s: (sinceSec) => repo.recentBars1s(db, sinceSec),
+    setFeedHealth: (lastSeen) => repo.setFeedHealth(db, lastSeen),
+    setEngineHeartbeat: (hb) => repo.setEngineHeartbeat(db, hb),
     calloutById: (id) => repo.calloutById(db, id),
     calloutEventTypes: (id) => repo.calloutEventTypes(db, id),
   };

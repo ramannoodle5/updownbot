@@ -55,6 +55,12 @@ describe('parsePrimaryVenues', () => {
     expect(parsePrimaryVenues({ PRIMARY_VENUES: ' coinbase , bybit,coinbase' })).toEqual(['coinbase', 'bybit']);
   });
 
+  it('lastSeen lists every known venue, null when never seen', () => {
+    const h = new Health(['coinbase']);
+    h.mark('bybit', 1234);
+    expect(h.lastSeen()).toEqual({ 'binance-fut': null, 'binance-spot': null, coinbase: null, bybit: 1234 });
+  });
+
   it('rejects unknown venue names', () => {
     expect(() => parsePrimaryVenues({ PRIMARY_VENUES: 'binance-fut,kraken' })).toThrow(/kraken/);
   });

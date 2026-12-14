@@ -12,7 +12,7 @@ export interface ResolverDeps {
   pendingCallouts(nowSec: number): Promise<CalloutRow[]>;
   marketOutcome(slug: string): Promise<MarketResult | null>;
   /** True if this call set the outcome (write-once). */
-  resolveCallout(id: string, outcome: 'WIN' | 'LOSS' | 'VOID', pnlUsd: number): Promise<boolean>;
+  resolveCallout(id: string, outcome: 'WIN' | 'LOSS' | 'VOID', pnlUsd: number | null): Promise<boolean>;
   bus: Bus;
   /** Settled market result, for shadow scalps still open at window end. */
   onSettled?(row: CalloutRow, result: MarketResult): void;
@@ -38,7 +38,7 @@ const errMsg = (err: unknown): string => (err as Error)?.message ?? String(err);
 
 /**
  * Polls Gamma for ended, unresolved callouts. UP/DOWN → WIN/LOSS by direction (P&L at the 10 s
- * fill, else the ask at publish); VOID → VOID with P&L 0. Gamma usually lags a few minutes, so
+ * fill; NULL without one); VOID → VOID with P&L 0 (NULL without a fill). Gamma usually lags a few minutes, so
  * unresolved calls are simply retried; after 30 min a warning is logged once.
  */
 export function startResolver(deps: ResolverDeps): Resolver {
@@ -56,12 +56,14 @@ export function startResolver(deps: ResolverDeps): Resolver {
       }
       return;
     }
-    const entry = row.entryFill ?? row.askAtPublish;
     const outcome = result === 'VOID' ? 'VOID' : result === row.direction ? 'WIN' : 'LOSS';
-    const pnl = outcome === 'VOID' ? 0 : holdPnl(entry, outcome === 'WIN');
+    // P&L only from the 10 s $100 entry fill. Without one the outcome is recorded and pnl stays
+    // NULL (left out of ROI), never estimated from the ask at publish.
+    const entry = row.entryFill;
+    const pnl = entry === null ? null : outcome === 'VOID' ? 0 : holdPnl(entry, outcome === 'WIN');
     if (!(await deps.resolveCallout(row.id, outcome, pnl))) return; // already resolved elsewhere
     warned.delete(row.id);
-    log(`${row.id} ${row.direction} → ${result}: ${outcome} ${pnl.toFixed(2)} USD`);
+    log(`${row.id} ${row.direction} → ${result}: ${outcome} ${pnl === null ? 'pnl n/a (no entry fill)' : `${pnl.toFixed(2)} USD`}`);
     deps.bus.publish({ t: 'result', callId: row.id, outcome });
     try {
       deps.onSettled?.(row, result);

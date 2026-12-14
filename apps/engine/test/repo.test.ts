@@ -1,10 +1,10 @@
 import type { PublishedCall } from '@dexup/core';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { createDb, type Db } from '../src/db/client.ts';
 import {
   calloutsForDay, getKillSwitch, insertCallout, insertDailyHash, lastDailyHash, pendingCallouts, planFor,
-  calloutById, calloutEventTypes, dailyHashesWithoutUrl, deletePushSubscription, insertEvent, pushTargets, recentBars1s, setDailyHashUrl, recentResults, resolveCallout, setEntryFill, upsertBars1s,
+  calloutById, calloutEventTypes, setEngineHeartbeat, setFeedHealth, dailyHashesWithoutUrl, deletePushSubscription, insertEvent, pushTargets, recentBars1s, setDailyHashUrl, recentResults, resolveCallout, setEntryFill, upsertBars1s,
 } from '../src/db/repo.ts';
 import { engineState, profiles, pushSubscriptions } from '../src/db/schema.ts';
 
@@ -113,6 +113,26 @@ describe.skipIf(!process.env.DATABASE_URL)('repo', () => {
     expect(await planFor(db, uid)).toBe('pro');
     await db.execute(sql`UPDATE profiles SET plan_until = now() - interval '1 day'`);
     expect(await planFor(db, uid)).toBe('free');
+  });
+
+  it('setFeedHealth / setEngineHeartbeat upsert engine_state', async () => {
+    const read = async (key: string) =>
+      (await db.select().from(engineState).where(eq(engineState.key, key)))[0]?.value;
+    await setFeedHealth(db, { 'binance-fut': 1, 'binance-spot': null, coinbase: 2, bybit: null });
+    await setFeedHealth(db, { 'binance-fut': 5, 'binance-spot': null, coinbase: 6, bybit: 7 });
+    expect(await read('feed_health')).toEqual({ 'binance-fut': 5, 'binance-spot': null, coinbase: 6, bybit: 7 });
+    await setEngineHeartbeat(db, { at: 1, healthy: true, publicMode: false });
+    await setEngineHeartbeat(db, { at: 2, healthy: false, publicMode: false });
+    expect(await read('engine_heartbeat')).toEqual({ at: 2, healthy: false, publicMode: false });
+    expect(await getKillSwitch(db)).toBe(false); // other keys untouched
+  });
+
+  it('resolveCallout accepts a NULL pnl (no entry fill)', async () => {
+    await insertCallout(db, call('nf', 1_800_000_000), true);
+    expect(await resolveCallout(db, 'nf', 'WIN', null)).toBe(true);
+    const r = await calloutById(db, 'nf');
+    expect(r).toMatchObject({ outcome: 'WIN', pnlUsd: null });
+    expect(r?.resolvedAt).toBeInstanceOf(Date);
   });
 
   it('getKillSwitch defaults false, reads engine_state', async () => {

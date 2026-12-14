@@ -39,6 +39,13 @@ export class Health {
     });
   }
 
+  /** Last message time (epoch ms) of every known venue, primaries and the rest; null if never seen. */
+  lastSeen(): Record<Venue, number | null> {
+    const out = {} as Record<Venue, number | null>;
+    for (const v of VENUES) out[v] = this.last.get(v) ?? null;
+    return out;
+  }
+
   /** ms since each venue was last seen; Infinity if never seen. */
   snapshot(nowMs: number): Record<Venue, number> {
     const out = {} as Record<Venue, number>;

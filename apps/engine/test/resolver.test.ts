@@ -10,7 +10,7 @@ function setup(rows: CalloutRow[], outcomes: Record<string, MarketResult | null>
   const bus = new Bus();
   const msgs: LiveMessage[] = [];
   bus.on('message', (m) => msgs.push(m));
-  const resolved: [string, string, number][] = [];
+  const resolved: [string, string, number | null][] = [];
   const settled: [string, MarketResult][] = [];
   const asked: string[] = [];
   const logs: string[] = [];
@@ -51,7 +51,7 @@ describe('resolver', () => {
     await s.resolver.runOnce();
     expect(s.resolved).toEqual([
       [up.id, 'WIN', holdPnl(0.52, true)],
-      [down.id, 'LOSS', holdPnl(0.4, false)], // no entry fill → ask at publish
+      [down.id, 'LOSS', null], // no 10 s entry fill → outcome recorded, pnl left NULL (no ask fallback)
     ]);
     expect(s.msgs).toEqual([
       { t: 'result', callId: up.id, outcome: 'WIN' },
@@ -67,6 +67,11 @@ describe('resolver', () => {
     expect(s.resolved).toEqual([[row.id, 'VOID', 0]]); // not LOSS: no pnl, out of the win rate
     expect(s.msgs).toEqual([{ t: 'result', callId: row.id, outcome: 'VOID' }]);
     expect(s.settled).toEqual([[row.id, 'VOID']]);
+
+    const noFill = calloutRow({ id: 'nf', slug: 'nf', entryFill: null });
+    const t = setup([noFill], { nf: 'VOID' }, noFill.windowEnd + 200);
+    await t.resolver.runOnce();
+    expect(t.resolved).toEqual([['nf', 'VOID', null]]);
   });
 
   it('unresolved stays pending and retries', async () => {
