@@ -4,7 +4,7 @@ import { sql } from 'drizzle-orm';
 import { createDb, type Db } from '../src/db/client.ts';
 import {
   calloutsForDay, getKillSwitch, insertCallout, insertDailyHash, lastDailyHash, pendingCallouts, planFor,
-  resolveCallout, setEntryFill, upsertBars1s,
+  recentBars1s, resolveCallout, setEntryFill, upsertBars1s,
 } from '../src/db/repo.ts';
 import { engineState, profiles } from '../src/db/schema.ts';
 
@@ -131,5 +131,11 @@ describe.skipIf(!process.env.DATABASE_URL)('repo', () => {
     await insertDailyHash(db, { day: '2027-01-14', prevHash: 'g', hash: 'h1', count: 3 });
     await insertDailyHash(db, { day: '2027-01-15', prevHash: 'h1', hash: 'h2', count: 4 });
     expect((await lastDailyHash(db))?.hash).toBe('h2');
+  });
+
+  it('recentBars1s returns bars since t, oldest first', async () => {
+    const bar = (t: number) => ({ t, o: t, h: t, l: t, c: t, buyVol: 1, sellVol: 2 });
+    await upsertBars1s(db, [bar(30), bar(10), bar(20)]);
+    expect((await recentBars1s(db, 15)).map((b) => b.t)).toEqual([20, 30]);
   });
 });

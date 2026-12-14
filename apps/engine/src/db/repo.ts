@@ -73,6 +73,11 @@ export async function upsertBars1s(db: Db, bars: BarRow[]): Promise<void> {
   });
 }
 
+/** 1s bars with t >= sinceSec, oldest first (warms the runner's buffer after a restart). */
+export async function recentBars1s(db: Db, sinceSec: number): Promise<BarRow[]> {
+  return db.select().from(bars1s).where(gte(bars1s.t, sinceSec)).orderBy(asc(bars1s.t));
+}
+
 export async function insertBar1m(db: Db, bar: BarRow): Promise<void> {
   await db.insert(bars1m).values(bar).onConflictDoNothing();
 }

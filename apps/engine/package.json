@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "drizzle-kit migrate"
+    "db:migrate": "drizzle-kit migrate",
+    "start": "tsx src/main.ts"
   },
   "dependencies": {
     "@dexup/core": "*",

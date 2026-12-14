@@ -1,0 +1,305 @@
+import { EventEmitter } from 'node:events';
+import {
+  type Bar, type Level, type MarketWindow, type PublishedCall, type Trade, type Venue, V0_MODEL, twap60,
+} from '@dexup/core';
+import { describe, expect, it } from 'vitest';
+import { makeBars } from '../../../packages/core/test/fixtures.ts';
+import { Bus, type LiveMessage } from '../src/bus.ts';
+import type { FeedHubEvents } from '../src/feeds/hub.ts';
+import type { MarketTokens } from '../src/polymarket/gamma.ts';
+import { Runner, type RunnerRepo } from '../src/runner.ts';
+
+const T0 = 1_765_584_000; // multiple of 900: both 5m and 15m windows open at T0 + 3600
+const OPEN = T0 + 3600;
+const VENUES: Venue[] = ['binance-fut', 'binance-spot', 'coinbase', 'bybit'];
+
+/** 40 min of chop, then a strong uptrend (one-sided taker flow) that runs on past OPEN. */
+function strongUptrend(): Bar[] {
+  const chop = makeBars({ n: 2400, drift: 0, buyShare: 0.5, seed: 11 });
+  const end = chop[chop.length - 1]!;
+  const trend = makeBars({ n: 1500, drift: 1.0, buyShare: 0.7, seed: 12, volPerSec: 6, t0: end.t + 1, p0: end.c });
+  return [...chop, ...trend];
+}
+
+/** n seconds of flat chop ending at t0 + n - 1 (default: just before OPEN). */
+function flat(n: number, t0 = OPEN - n): Bar[] {
+  return makeBars({ n, drift: 0, buyShare: 0.5, seed: 5, t0 });
+}
+
+/** Scripted trades reproducing a fixture bar: per-venue net flow, a balanced remainder, closing at c. */
+function barTrades(b: Bar, seq: { n: number }): Trade[] {
+  const legs: [Venue, 'buy' | 'sell', number][] = [];
+  let net = 0;
+  for (const v of VENUES) {
+    const d = b.venueDelta[v];
+    if (d !== 0) legs.push([v, d > 0 ? 'buy' : 'sell', Math.abs(d)]);
+    net += Math.abs(d);
+  }
+  const half = Math.max(0, b.buyVol + b.sellVol - net) / 2;
+  if (half > 0) legs.unshift(['binance-spot', 'buy', half], ['binance-spot', 'sell', half]);
+  const prices = [b.o, b.h, b.l];
+  return legs.map(([venue, side, size], i) => ({
+    venue, side, size, id: String(seq.n++), tsMs: b.t * 1000 + i * 10,
+    price: i === legs.length - 1 ? b.c : prices[i % 3]!,
+  }));
+}
+
+type Call = { fn: string; args: unknown[] };
+
+function fakeRepo(opts: { killSwitch?: boolean; failAll?: boolean } = {}) {
+  const calls: Call[] = [];
+  const rec = <T>(fn: string, ret: T) => async (...args: unknown[]): Promise<T> => {
+    calls.push({ fn, args });
+    if (opts.failAll) throw new Error('db down');
+    return ret;
+  };
+  const repo: RunnerRepo = {
+    insertCallout: rec('insertCallout', undefined),
+    setEntryFill: rec('setEntryFill', true),
+    insertEvent: rec('insertEvent', undefined),
+    insertHidden: rec('insertHidden', undefined),
+    upsertBars1s: rec('upsertBars1s', undefined),
+    insertBar1m: rec('insertBar1m', undefined),
+    getKillSwitch: rec('getKillSwitch', opts.killSwitch ?? false),
+    recentBars1s: rec('recentBars1s', []),
+  };
+  const of = (fn: string) => calls.filter((c) => c.fn === fn).map((c) => c.args);
+  return { repo, calls, of };
+}
+
+function fakeBooks(asks: Level[]) {
+  const tracked: string[][] = [];
+  return {
+    tracked,
+    track: (ids: string[]) => void tracked.push([...ids]),
+    bestAsk: () => asks[0]?.[0] ?? null,
+    bestBid: () => 0.48,
+    asks: () => asks,
+  };
+}
+
+const tokensFor = (w: MarketWindow): MarketTokens => ({ slug: w.slug, upTokenId: `${w.slug}-up`, downTokenId: `${w.slug}-down` });
+
+function setup(opts: {
+  publicMode?: string;
+  killSwitch?: boolean;
+  failDb?: boolean;
+  chainlink?: (tsSec: number) => number | null;
+  asks?: Level[];
+} = {}) {
+  const hub = new EventEmitter<FeedHubEvents>();
+  const bus = new Bus();
+  const msgs: LiveMessage[] = [];
+  bus.on('message', (m) => msgs.push(m));
+  const db = fakeRepo({ killSwitch: opts.killSwitch, failAll: opts.failDb });
+  const books = fakeBooks(opts.asks ?? [[0.5, 1000]]);
+  const scheduled: { fn: () => void; ms: number }[] = [];
+  const waits: { window: MarketWindow; signal: AbortSignal }[] = [];
+  const logs: string[] = [];
+  const entryFills: [string, number][] = [];
+  const onCallout: [PublishedCall, string][] = [];
+  let clockSec = 0;
+  const runner = new Runner({
+    hub,
+    health: { healthy: () => true },
+    books,
+    chainlink: { valueAt: opts.chainlink ?? (() => null) },
+    waitForMarket: async (window, { signal }) => {
+      waits.push({ window, signal });
+      return tokensFor(window);
+    },
+    repo: db.repo,
+    bus,
+    publicMode: opts.publicMode,
+    model: (kind) => V0_MODEL(kind),
+    schedule: (fn, ms) => void scheduled.push({ fn, ms }),
+    nowMs: () => clockSec * 1000,
+    log: (m) => void logs.push(m),
+    hooks: {
+      onCallout: (call, ctx) => void onCallout.push([call, ctx.tokenId]),
+      onEntryFill: (id, price) => void entryFills.push([id, price]),
+    },
+  });
+  const seq = { n: 0 };
+  const feed = (b: Bar) => {
+    for (const t of barTrades(b, seq)) hub.emit('trade', t);
+  };
+  /** Feeds every bar before `fromSec` and ticks once at fromSec, then one bar + one tick per second up to toSec. */
+  const play = async (bars: Bar[], fromSec: number, toSec: number, stop?: () => boolean) => {
+    for (const b of bars) if (b.t < fromSec) feed(b);
+    clockSec = fromSec;
+    await runner.tick(fromSec);
+    for (let s = fromSec + 1; s <= toSec && !stop?.(); s++) {
+      const b = bars.find((x) => x.t === s - 1);
+      if (b) feed(b);
+      clockSec = s;
+      await runner.tick(s);
+    }
+    await runner.flush();
+  };
+  const callouts = () => msgs.filter((m): m is Extract<LiveMessage, { t: 'callout' }> => m.t === 'callout').map((m) => m.call);
+  const fiveMinCalled = () => callouts().some((c) => c.window.kind === '5m');
+  return { runner, hub, bus, msgs, db, books, scheduled, waits, logs, entryFills, onCallout, feed, play, callouts, fiveMinCalled };
+}
+
+describe('Runner', () => {
+  it('publishes one callout in a strong window and persists it', async () => {
+    for (const publicMode of ['false', 'true', undefined]) {
+      const r = setup({ publicMode });
+      await r.play(strongUptrend(), OPEN, OPEN + 240);
+      const calls5 = r.callouts().filter((c) => c.window.kind === '5m');
+      expect(calls5).toHaveLength(1);
+      const call = calls5[0]!;
+      expect(call).toMatchObject({ direction: 'UP', id: `btc-updown-5m-${OPEN}`, askAtPublish: 0.5 });
+      expect(['A+', 'A', 'B']).toContain(call.grade);
+      expect(call.publishedSec).toBeGreaterThanOrEqual(OPEN + 5);
+
+      // Every published call was persisted first, once per window, with public = PUBLIC_MODE.
+      const inserted = r.db.of('insertCallout');
+      expect(inserted.map(([c]) => (c as PublishedCall).id)).toEqual(r.callouts().map((c) => c.id));
+      expect(new Set(inserted.map(([c]) => (c as PublishedCall).id)).size).toBe(inserted.length);
+      for (const [, isPublic] of inserted) expect(isPublic).toBe(publicMode === 'true');
+
+      expect(r.onCallout.find(([c]) => c.id === call.id)?.[1]).toBe(`${call.window.slug}-up`);
+      r.runner.stop();
+    }
+  });
+
+  it('entry fill recorded 10s after publish', async () => {
+    const r = setup({ asks: [[0.5, 100], [0.6, 1000]] });
+    await r.play(strongUptrend(), OPEN, OPEN + 240, r.fiveMinCalled);
+    const call = r.callouts().find((c) => c.window.kind === '5m')!;
+    expect(r.db.of('setEntryFill')).toEqual([]);
+    expect(r.scheduled.length).toBeGreaterThanOrEqual(1);
+    expect(r.scheduled.every((s) => s.ms === 10_000)).toBe(true);
+
+    for (const s of r.scheduled) s.fn();
+    await r.runner.flush();
+    // $50 buys 100 @ 0.50, the other $50 buys 83.33 @ 0.60 → $100 / 183.33 shares.
+    const expected = 100 / (100 + 50 / 0.6);
+    const fill = r.db.of('setEntryFill').find(([id]) => id === call.id)!;
+    expect(fill[1]).toBeCloseTo(expected, 12);
+    expect(fill[2]).toBeInstanceOf(Date);
+    expect(r.entryFills).toContainEqual([call.id, fill[1]]);
+    r.runner.stop();
+  });
+
+  it('thin book at entry time records no fill', async () => {
+    const r = setup({ asks: [[0.5, 10]] }); // $5 of depth: bestAsk 0.50 still lets the call through
+    await r.play(strongUptrend(), OPEN, OPEN + 240, r.fiveMinCalled);
+    expect(r.callouts().length).toBeGreaterThan(0);
+    for (const s of r.scheduled) s.fn();
+    await r.runner.flush();
+    expect(r.db.of('setEntryFill')).toEqual([]);
+    expect(r.entryFills).toEqual([]);
+    expect(r.logs.some((l) => /entry fill/.test(l))).toBe(true);
+    r.runner.stop();
+  });
+
+  it('kill switch on → no callout', async () => {
+    const r = setup({ killSwitch: true });
+    await r.play(strongUptrend(), OPEN, OPEN + 240);
+    expect(r.callouts()).toEqual([]);
+    expect(r.db.of('insertCallout')).toEqual([]);
+    // Read at most every 5 s, not every tick (241 ticks).
+    const reads = r.db.of('getKillSwitch').length;
+    expect(reads).toBeGreaterThan(0);
+    expect(reads).toBeLessThanOrEqual(49);
+    r.runner.stop();
+  });
+
+  it('window rollover emits window message with priceToBeat; est=true when chainlink unavailable', async () => {
+    const bars = flat(1200);
+    const r = setup();
+    await r.play(bars, OPEN - 600, OPEN - 600);
+    const first = r.msgs.filter((m) => m.t === 'window');
+    expect(first.map((m) => m.t === 'window' && m.window.kind)).toEqual(['5m', '15m']);
+
+    for (const b of bars) if (b.t >= OPEN - 600) r.feed(b);
+    await r.runner.tick(OPEN);
+    const rolled = r.msgs.filter((m) => m.t === 'window').slice(2);
+    expect(rolled).toHaveLength(2); // both windows open at OPEN
+    for (const m of rolled) {
+      if (m.t !== 'window') throw new Error('unreachable');
+      expect(m.window.start).toBe(OPEN);
+      expect(m.priceToBeatEst).toBe(true);
+      expect(m.priceToBeat).not.toBeNull();
+      const closes = r.msgs.flatMap((x) => (x.t === 'bar' ? [x.bar] : []));
+      expect(m.priceToBeat).toBeCloseTo(twap60(closes, OPEN)!, 9);
+    }
+    // The previous windows' market waits were aborted; the new ones are tracked once found.
+    expect(r.waits.filter((w) => w.window.start < OPEN).every((w) => w.signal.aborted)).toBe(true);
+    await r.runner.flush();
+    expect(r.books.tracked.at(-1)!.sort()).toEqual(
+      [`btc-updown-5m-${OPEN}-up`, `btc-updown-5m-${OPEN}-down`, `btc-updown-15m-${OPEN}-up`, `btc-updown-15m-${OPEN}-down`].sort(),
+    );
+    r.runner.stop();
+  });
+
+  it('price to beat comes from chainlink when available (est=false)', async () => {
+    const r = setup({ chainlink: (ts) => (ts === OPEN ? 101_234.5 : null) });
+    await r.play(flat(1200), OPEN, OPEN);
+    const wins = r.msgs.filter((m) => m.t === 'window');
+    expect(wins).toHaveLength(2);
+    for (const m of wins) expect(m).toMatchObject({ priceToBeat: 101_234.5, priceToBeatEst: false });
+    r.runner.stop();
+  });
+
+  it('scan messages never include p or edge', async () => {
+    const r = setup();
+    await r.play(strongUptrend(), OPEN, OPEN + 60);
+    const scans = r.msgs.filter((m) => m.t === 'scan');
+    expect(scans.length).toBe(61 * 2); // once per tick per kind
+    for (const s of scans) {
+      expect(Object.keys(s).sort()).toEqual(['agree', 'direction', 'grade', 'kind', 't', 'total']);
+      expect(s).not.toHaveProperty('p');
+      expect(s).not.toHaveProperty('edge');
+    }
+    // One bar message per closed bar, not per kind.
+    const bars = r.msgs.filter((m) => m.t === 'bar').map((m) => (m.t === 'bar' ? m.bar.t : 0));
+    expect(new Set(bars).size).toBe(bars.length);
+    expect(bars.at(-1)).toBe(OPEN + 59);
+    r.runner.stop();
+  });
+
+  it('persists closed 1s bars every tick and a 1m bar when a minute closes', async () => {
+    const r = setup();
+    await r.play(flat(1200), OPEN - 1, OPEN + 1);
+    const upserts = r.db.of('upsertBars1s').map(([rows]) => rows as { t: number }[]);
+    expect(upserts.at(-1)!.map((b) => b.t)).toEqual([OPEN]);
+    expect(upserts.at(-2)!.map((b) => b.t)).toEqual([OPEN - 1]);
+    const minutes = r.db.of('insertBar1m').map(([b]) => (b as { t: number }).t);
+    expect(minutes.at(-1)).toBe(OPEN - 60);
+    expect(minutes).not.toContain(OPEN);
+    r.runner.stop();
+  });
+
+  it('health is emitted only when it changes', async () => {
+    const r = setup();
+    await r.play(flat(1200), OPEN, OPEN + 5);
+    expect(r.msgs.filter((m) => m.t === 'health')).toEqual([{ t: 'health', healthy: true }]);
+    r.runner.stop();
+  });
+
+  it('database errors are logged and never stop the loop', async () => {
+    const r = setup({ failDb: true });
+    await r.play(strongUptrend(), OPEN, OPEN + 60);
+    expect(r.msgs.filter((m) => m.t === 'scan')).toHaveLength(61 * 2);
+    expect(r.logs.some((l) => /db down/.test(l))).toBe(true);
+    // A call that could not be recorded is never shown.
+    expect(r.callouts()).toEqual([]);
+    r.runner.stop();
+  });
+
+  it('warms the bar buffer from the database on start', async () => {
+    const r = setup();
+    const rows = flat(600, T0).map(({ t, o, h, l, c, buyVol, sellVol }) => ({ t, o, h, l, c, buyVol, sellVol }));
+    r.db.repo.recentBars1s = async () => rows;
+    expect(await r.runner.warmUp(T0 + 600)).toBe(600);
+    await r.runner.tick(T0 + 600);
+    const w = r.msgs.find((m) => m.t === 'window');
+    expect(w).toMatchObject({ priceToBeatEst: true });
+    expect(w?.t === 'window' && w.priceToBeat).toBeCloseTo(twap60(flat(600, T0), T0 + 600)!, 9);
+    r.runner.stop();
+  });
+});
