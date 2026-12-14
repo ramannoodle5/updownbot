@@ -4,9 +4,9 @@ import { sql } from 'drizzle-orm';
 import { createDb, type Db } from '../src/db/client.ts';
 import {
   calloutsForDay, getKillSwitch, insertCallout, insertDailyHash, lastDailyHash, pendingCallouts, planFor,
-  calloutById, recentBars1s, setDailyHashUrl, recentResults, resolveCallout, setEntryFill, upsertBars1s,
+  calloutById, deletePushSubscription, pushTargets, recentBars1s, setDailyHashUrl, recentResults, resolveCallout, setEntryFill, upsertBars1s,
 } from '../src/db/repo.ts';
-import { engineState, profiles } from '../src/db/schema.ts';
+import { engineState, profiles, pushSubscriptions } from '../src/db/schema.ts';
 
 async function expectAppendOnly(p: Promise<unknown>) {
   const err = await p.then(() => null, (e: Error & { cause?: Error }) => e);
@@ -37,7 +37,7 @@ describe.skipIf(!process.env.DATABASE_URL)('repo', () => {
   beforeAll(() => ({ db, close } = createDb(process.env.DATABASE_URL!)));
   afterAll(() => close());
   beforeEach(async () => {
-    await db.execute(sql`TRUNCATE callouts, callout_events, bars_1s, daily_hashes, profiles, engine_state`);
+    await db.execute(sql`TRUNCATE callouts, callout_events, bars_1s, daily_hashes, profiles, engine_state, push_subscriptions`);
   });
 
   it('insert then read callout', async () => {
@@ -150,6 +150,26 @@ describe.skipIf(!process.env.DATABASE_URL)('repo', () => {
     expect(await ids({ limit: 20, publicOnly: true })).toEqual(['r3', 'r1']);
     expect(await ids({ limit: 1, publicOnly: true })).toEqual(['r3']);
     expect(await ids({ limit: 20, publicOnly: true, publishedBeforeSec: 1_800_000_199 })).toEqual(['r1']);
+  });
+
+  it('pushTargets carries the effective plan; deletePushSubscription removes by endpoint', async () => {
+    const [pro, lapsed, none] = ['a', 'b', 'c'].map((c) => `${c.repeat(8)}-0000-0000-0000-000000000000`);
+    const now = new Date('2027-01-15T00:00:00Z');
+    await db.insert(profiles).values([
+      { userId: pro!, plan: 'pro', planUntil: new Date('2027-02-01T00:00:00Z') },
+      { userId: lapsed!, plan: 'pro', planUntil: new Date('2027-01-01T00:00:00Z') },
+    ]);
+    const keys = { p256dh: 'k', auth: 'a' };
+    await db.insert(pushSubscriptions).values([
+      { userId: pro!, endpoint: 'e1', keys, aPlusOnly: true },
+      { userId: lapsed!, endpoint: 'e2', keys },
+      { userId: none!, endpoint: 'e3', keys },
+    ]);
+    expect((await pushTargets(db, now)).map((t) => [t.endpoint, t.plan, t.aPlusOnly])).toEqual([
+      ['e1', 'pro', true], ['e2', 'free', false], ['e3', 'free', false],
+    ]);
+    await deletePushSubscription(db, 'e2');
+    expect((await pushTargets(db, now)).map((t) => t.endpoint)).toEqual(['e1', 'e3']);
   });
 
   it('recentBars1s returns bars since t, oldest first', async () => {

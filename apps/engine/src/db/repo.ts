@@ -2,7 +2,7 @@ import type { PublishedCall } from '@dexup/core';
 import { and, asc, desc, eq, gte, isNotNull, isNull, lt, lte, sql } from 'drizzle-orm';
 import type { Db } from './client.ts';
 import {
-  bars1m, bars1s, calloutEvents, callouts, dailyHashes, engineState, hiddenSignals, profiles, scalpResults,
+  bars1m, bars1s, calloutEvents, callouts, dailyHashes, engineState, hiddenSignals, profiles, pushSubscriptions, scalpResults,
 } from './schema.ts';
 
 export type CalloutRow = typeof callouts.$inferSelect;
@@ -112,9 +112,29 @@ export async function getKillSwitch(db: Db): Promise<boolean> {
 export async function planFor(db: Db, userId: string, now = new Date()): Promise<'free' | 'pro'> {
   const r = await db.select().from(profiles).where(eq(profiles.userId, userId)).limit(1);
   const p = r[0];
-  if (!p || p.plan !== 'pro') return 'free';
-  if (p.planUntil && p.planUntil <= now) return 'free';
-  return 'pro';
+  return p ? effectivePlan(p.plan, p.planUntil, now) : 'free';
+}
+
+/** Pro only while planUntil (if set) is in the future. */
+function effectivePlan(plan: string | null, planUntil: Date | null, now: Date): 'free' | 'pro' {
+  if (plan !== 'pro') return 'free';
+  return planUntil && planUntil <= now ? 'free' : 'pro';
+}
+
+/** Every push subscription with its owner's effective plan. */
+export async function pushTargets(db: Db, now = new Date()): Promise<{
+  endpoint: string; keys: { p256dh: string; auth: string }; aPlusOnly: boolean; userId: string; plan: 'free' | 'pro';
+}[]> {
+  const r = await db.select({
+    endpoint: pushSubscriptions.endpoint, keys: pushSubscriptions.keys, aPlusOnly: pushSubscriptions.aPlusOnly,
+    userId: pushSubscriptions.userId, plan: profiles.plan, planUntil: profiles.planUntil,
+  }).from(pushSubscriptions).leftJoin(profiles, eq(profiles.userId, pushSubscriptions.userId))
+    .orderBy(asc(pushSubscriptions.id));
+  return r.map(({ plan, planUntil, ...t }) => ({ ...t, plan: effectivePlan(plan, planUntil, now) }));
+}
+
+export async function deletePushSubscription(db: Db, endpoint: string): Promise<void> {
+  await db.delete(pushSubscriptions).where(eq(pushSubscriptions.endpoint, endpoint));
 }
 
 export async function calloutById(db: Db, id: string): Promise<CalloutRow | null> {

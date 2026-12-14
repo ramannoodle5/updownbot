@@ -11,6 +11,7 @@ import { githubClient, startHashPublisher } from './hashPublisher.ts';
 import { ClobBooks } from './polymarket/clob.ts';
 import { marketOutcome, waitForMarket } from './polymarket/gamma.ts';
 import { ChainlinkTwap } from './polymarket/rtds.ts';
+import { Push, vapidFromEnv, webPushSend } from './push.ts';
 import { startResolver } from './resolver.ts';
 import { Runner, type RunnerHooks, type RunnerRepo } from './runner.ts';
 import { ScalpRunner } from './scalpRunner.ts';
@@ -69,11 +70,27 @@ async function main(): Promise<void> {
   // Shadow scalps (admin-only): opened at the entry fill, stepped every tick, settled by the resolver.
   const scalps = new ScalpRunner({ books, insertScalp: (row) => repo.insertScalp(db, row) });
   const calledTokens = new Map<string, { call: PublishedCall; tokenId: string }>();
+
+  const adminIds = parseIdList(process.env.ADMIN_USER_IDS);
+  const vapid = vapidFromEnv();
+  if (!vapid) log('VAPID_PUBLIC_KEY/VAPID_PRIVATE_KEY/VAPID_SUBJECT unset: web push disabled');
+  const push = vapid
+    ? new Push({
+        targets: () => repo.pushTargets(db),
+        deleteSubscription: (endpoint) => repo.deletePushSubscription(db, endpoint),
+        send: webPushSend(vapid),
+        adminIds,
+        publicMode: process.env.PUBLIC_MODE === 'true',
+      })
+    : null;
+
   const hooks: RunnerHooks = {
     onCallout: (call, ctx) => {
       calledTokens.set(call.id, { call, tokenId: ctx.tokenId });
       if (calledTokens.size > 50) calledTokens.delete(calledTokens.keys().next().value!);
+      void push?.sendCalloutPush(call);
     },
+    onEvent: (callId, type, value) => void push?.sendEventPush(callId, type, value),
     onEntryFill: (callId, price) => {
       const c = calledTokens.get(callId);
       calledTokens.delete(callId);
@@ -92,7 +109,6 @@ async function main(): Promise<void> {
     bus,
     publicMode: process.env.PUBLIC_MODE,
     hooks,
-    // TODO(Task 15): hooks.onCallout / onEvent send web push.
   });
   log(`PUBLIC_MODE=${process.env.PUBLIC_MODE === 'true' ? 'true' : 'false (paper mode: callouts admin-only)'}`);
 
@@ -104,7 +120,7 @@ async function main(): Promise<void> {
     bus,
     port: Number(process.env.GATEWAY_PORT ?? 8080),
     jwtSecret: process.env.SUPABASE_JWT_SECRET,
-    adminIds: parseIdList(process.env.ADMIN_USER_IDS),
+    adminIds,
     planFor: (userId) => repo.planFor(db, userId),
     snapshotState: () => runner.snapshotState(),
     recentResults: async (opts) => (await repo.recentResults(db, opts)).map(toResultSummary),
