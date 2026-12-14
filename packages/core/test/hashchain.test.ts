@@ -28,4 +28,33 @@ describe('dayHash', () => {
   it('canonicalJSON sorts recursively, drops undefined, keeps arrays', () => {
     expect(canonicalJSON({ b: [3, { z: 1, a: undefined, y: 2 }], a: 1 })).toBe('{"a":1,"b":[3,{"y":2,"z":1}]}');
   });
+  it('Date is canonicalized as its ISO string', () => {
+    const d = new Date('2026-12-13T10:00:00.000Z');
+    expect(canonicalJSON({ t: d })).toBe('{"t":"2026-12-13T10:00:00.000Z"}');
+    expect(dayHash('', [{ id: 'a', t: d }])).toBe(dayHash('', [{ id: 'a', t: d.toISOString() }]));
+  });
+  it('rows differing only in a Date hash differently', () => {
+    const a = dayHash('', [{ id: 'a', t: new Date('2026-12-13T10:00:00Z') }]);
+    const b = dayHash('', [{ id: 'a', t: new Date('2026-12-13T10:00:01Z') }]);
+    expect(a).not.toBe(b);
+  });
+  it('honors toJSON', () => {
+    expect(canonicalJSON({ x: { toJSON: () => 'v' } })).toBe('{"x":"v"}');
+  });
+  it('throws on unsupported values', () => {
+    expect(() => canonicalJSON({ m: new Map() })).toThrow();
+    expect(() => canonicalJSON({ s: new Set([1]) })).toThrow();
+    expect(() => canonicalJSON({ c: new (class X { a = 1 })() })).toThrow();
+    expect(() => canonicalJSON({ n: NaN })).toThrow();
+    expect(() => canonicalJSON({ n: Infinity })).toThrow();
+    expect(() => canonicalJSON({ n: -Infinity })).toThrow();
+    expect(() => canonicalJSON(undefined)).toThrow();
+    expect(() => canonicalJSON([1, undefined])).toThrow();
+    expect(() => canonicalJSON({ f: () => 1 })).toThrow();
+    expect(() => canonicalJSON({ s: Symbol('x') })).toThrow();
+    expect(() => canonicalJSON({ d: new Date('nope') })).toThrow();
+  });
+  it('throws on duplicate ids', () => {
+    expect(() => dayHash('', [{ id: 'a' }, { id: 'a' }])).toThrow();
+  });
 });

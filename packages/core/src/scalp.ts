@@ -49,6 +49,7 @@ export function scalpPnl(
   fee: (price: number) => number = takerFee,
 ): number {
   if (pos.exit === null) throw new Error('scalpPnl: position is still open');
+  if (!(pos.entry > 0)) throw new Error('scalpPnl: entry must be > 0');
   const shares = stakeUsd / pos.entry;
   const exitFee = pos.reason === 'settle' ? 0 : fee(pos.exit) * shares;
   return shares * pos.exit - stakeUsd - fee(pos.entry) * shares - exitFee;

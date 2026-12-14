@@ -75,4 +75,17 @@ describe('scalp', () => {
   it('pnl on open throws', () => {
     expect(() => scalpPnl(openScalp(rule, 'c', 0.5, 0))).toThrow();
   });
+  it('settle beats tp when window has ended', () => {
+    const p = stepScalp(openScalp(rule, 'c', 0.5, 0), 0.9, END, END, false);
+    expect(p.reason).toBe('settle');
+    expect(p.exit).toBe(0);
+  });
+  it('tp beats time on the same tick', () => {
+    const p = stepScalp(openScalp(rule, 'c', 0.5, 0), 0.7, 90, END, null);
+    expect(p.reason).toBe('tp');
+  });
+  it('pnl throws for entry <= 0', () => {
+    const p = { ...openScalp(rule, 'c', 0, 0), exit: 0.5, exitSec: 1, reason: 'time' as const };
+    expect(() => scalpPnl(p)).toThrow();
+  });
 });
