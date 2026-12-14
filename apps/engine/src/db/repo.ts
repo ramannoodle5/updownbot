@@ -37,8 +37,10 @@ export async function setEntryFill(db: Db, id: string, price: number, at: Date):
   return r.length > 0;
 }
 
-/** Returns true if this call set the outcome; a repeat call is a no-op returning false. */
-/** `pnlUsd` is null when the call has no 10 s entry fill (ROI is never computed from another price). */
+/**
+ * Returns true if this call set the outcome; a repeat call is a no-op returning false. `pnlUsd` is
+ * null when the call has no 10 s entry fill (ROI is never computed from another price).
+ */
 export async function resolveCallout(
   db: Db, id: string, outcome: 'WIN' | 'LOSS' | 'VOID', pnlUsd: number | null,
 ): Promise<boolean> {
@@ -149,6 +151,7 @@ export async function getKillSwitch(db: Db): Promise<boolean> {
   return r[0]?.value === true;
 }
 
+/** 'pro' while the user's subscription is active; 'free' means no active subscription (there is no free tier). */
 export async function planFor(db: Db, userId: string, now = new Date()): Promise<'free' | 'pro'> {
   const r = await db.select().from(profiles).where(eq(profiles.userId, userId)).limit(1);
   const p = r[0];
@@ -198,8 +201,7 @@ export async function setDailyHashUrl(db: Db, day: string, url: string): Promise
   await db.update(dailyHashes).set({ githubUrl: url }).where(and(eq(dailyHashes.day, day), isNull(dailyHashes.githubUrl)));
 }
 
-/** Alert types already recorded for a call (to resume without repeating them). */
-/** A call's recorded warnings and lock-in nudges, oldest first. */
+/** A call's recorded warnings and lock-in nudges, oldest first (a resume restores them, so none repeats). */
 export async function calloutEventList(db: Db, calloutId: string): Promise<{ type: 'WARNING' | 'LOCK_IN'; value: number; at: Date }[]> {
   return db.select({ type: calloutEvents.type, value: calloutEvents.value, at: calloutEvents.at })
     .from(calloutEvents).where(eq(calloutEvents.calloutId, calloutId)).orderBy(asc(calloutEvents.at), asc(calloutEvents.id));

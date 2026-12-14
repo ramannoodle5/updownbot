@@ -31,14 +31,27 @@ const call = (id: string, publishedSec: number, end = publishedSec + 200): Publi
   votes: { rsi: 1, macd: -1 },
 });
 
+/** Record tables this file empties between tests; they refuse TRUNCATE (migration 0003). */
+const GUARDED = ['callouts', 'callout_events', 'daily_hashes'] as const;
+
+/**
+ * Empties the tables between tests. The record tables' TRUNCATE guards are disabled for this one
+ * transaction only: ALTER TABLE is transactional, so they are back on at commit (or rollback).
+ */
+async function resetTables(db: Db): Promise<void> {
+  await db.transaction(async (tx) => {
+    for (const t of GUARDED) await tx.execute(sql.raw(`ALTER TABLE ${t} DISABLE TRIGGER ${t}_no_truncate`));
+    await tx.execute(sql`TRUNCATE callouts, callout_events, bars_1s, daily_hashes, profiles, engine_state, push_subscriptions`);
+    for (const t of GUARDED) await tx.execute(sql.raw(`ALTER TABLE ${t} ENABLE TRIGGER ${t}_no_truncate`));
+  });
+}
+
 describe.skipIf(!process.env.DATABASE_URL)('repo', () => {
   let db: Db;
   let close: () => Promise<void>;
   beforeAll(() => ({ db, close } = createDb(process.env.DATABASE_URL!)));
   afterAll(() => close());
-  beforeEach(async () => {
-    await db.execute(sql`TRUNCATE callouts, callout_events, bars_1s, daily_hashes, profiles, engine_state, push_subscriptions`);
-  });
+  beforeEach(() => resetTables(db));
 
   it('insert then read callout', async () => {
     await insertCallout(db, call('c1', 1_800_000_000), true);
@@ -93,6 +106,48 @@ describe.skipIf(!process.env.DATABASE_URL)('repo', () => {
     await insertCallout(db, call('c1', 1_800_000_000), true);
     await expectAppendOnly(db.execute(sql`UPDATE callouts SET direction = 'DOWN' WHERE id = 'c1'`));
     await expectAppendOnly(db.execute(sql`UPDATE callouts SET outcome = 'WIN', direction = 'DOWN' WHERE id = 'c1'`));
+  });
+
+  describe('record regressions (append-only trigger)', () => {
+    it('a set outcome cannot go back to NULL', async () => {
+      await insertCallout(db, call('c1', 1_800_000_000), true);
+      await resolveCallout(db, 'c1', 'WIN', 1);
+      await expectAppendOnly(db.execute(sql`UPDATE callouts SET outcome = NULL WHERE id = 'c1'`));
+      await expectAppendOnly(db.execute(sql`UPDATE callouts SET outcome = NULL, resolved_at = NULL, pnl_usd = NULL WHERE id = 'c1'`));
+      expect((await calloutById(db, 'c1'))!.outcome).toBe('WIN');
+    });
+
+    it('a stored entry fill cannot be overwritten (setEntryFill reports false; a raw UPDATE is rejected)', async () => {
+      await insertCallout(db, call('c1', 1_800_000_000), true);
+      expect(await setEntryFill(db, 'c1', 0.52, new Date(1_800_000_010_000))).toBe(true);
+      expect(await setEntryFill(db, 'c1', 0.4, new Date(1_800_000_020_000))).toBe(false);
+      await expectAppendOnly(db.execute(sql`UPDATE callouts SET entry_fill = 0.4 WHERE id = 'c1'`));
+      await expectAppendOnly(db.execute(sql`UPDATE callouts SET entry_fill_at = now() WHERE id = 'c1'`));
+      expect((await calloutById(db, 'c1'))!.entryFill).toBe(0.52);
+    });
+
+    it('a call cannot be flipped public or private, before or after its result', async () => {
+      await insertCallout(db, call('paper', 1_800_000_000), false);
+      await insertCallout(db, call('pub', 1_800_000_000), true);
+      await expectAppendOnly(db.execute(sql`UPDATE callouts SET public = true WHERE id = 'paper'`));
+      await expectAppendOnly(db.execute(sql`UPDATE callouts SET public = false WHERE id = 'pub'`));
+      await resolveCallout(db, 'pub', 'LOSS', -100);
+      await expectAppendOnly(db.execute(sql`UPDATE callouts SET public = false WHERE id = 'pub'`));
+      expect((await calloutById(db, 'paper'))!.public).toBe(false);
+      expect((await calloutById(db, 'pub'))!.public).toBe(true);
+    });
+
+    it('every record table refuses TRUNCATE (statement-level trigger), and the rows stay', async () => {
+      await insertCallout(db, call('c1', 1_800_000_000), true);
+      for (const t of ['callouts', 'callout_events', 'hidden_signals', 'scalp_results', 'daily_hashes']) {
+        await expectAppendOnly(db.execute(sql.raw(`TRUNCATE ${t} CASCADE`)));
+      }
+      await expectAppendOnly(db.execute(sql`TRUNCATE callouts, bars_1s`));
+      expect(await calloutById(db, 'c1')).not.toBeNull();
+      // The cleanup above re-enabled every guard it disabled.
+      const off = await db.execute(sql`SELECT tgname FROM pg_trigger WHERE tgname LIKE '%_no_truncate' AND tgenabled = 'D'`);
+      expect([...off]).toEqual([]);
+    });
   });
 
   it('allowed fields cannot be overwritten once set', async () => {

@@ -43,7 +43,13 @@ describe.skipIf(!process.env.DATABASE_URL)('runMigrations', () => {
 
     const triggers = await sql<{ tgname: string }[]>`
       SELECT tgname FROM pg_trigger WHERE tgrelid = 'callouts'::regclass AND NOT tgisinternal ORDER BY tgname`;
-    expect(triggers.map((t) => t.tgname)).toEqual(['callouts_append_only_del', 'callouts_append_only_upd']);
+    expect(triggers.map((t) => t.tgname)).toEqual(['callouts_append_only_del', 'callouts_append_only_upd', 'callouts_no_truncate']);
+    // Every table of the record refuses TRUNCATE (0003), as a statement-level BEFORE trigger.
+    const guards = await sql<{ table: string }[]>`
+      SELECT c.relname AS table FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+      WHERE t.tgname LIKE '%_no_truncate' AND NOT t.tgisinternal ORDER BY c.relname`;
+    expect(guards.map((g) => g.table)).toEqual(['callout_events', 'callouts', 'daily_hashes', 'hidden_signals', 'scalp_results']);
+    await expect(sql`TRUNCATE hidden_signals`).rejects.toThrow(/append-only: TRUNCATE is not allowed/);
 
     await sql`INSERT INTO callouts (id, kind, slug, window_start, window_end, published_at, direction, grade, p, agree,
       reasons, ask_at_publish, max_price, edge, price_to_beat, model_version, votes, public)
