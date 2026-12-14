@@ -1,3 +1,4 @@
+import config from './config';
 import { INDICATORS } from './indicators/registry';
 import type { FeatureContext, Group } from './indicators/context';
 import { atr, ao, sma, smaValid, tsi } from './ta';
@@ -23,6 +24,9 @@ export interface ModelSpec {
   weights: number[];
   bias: number;
   calib: { x: number[]; y: number[] } | null;
+  /** First and last UTC date (YYYY-MM-DD) of the training data, when trained by the backtest. */
+  trainFrom?: string;
+  trainTo?: string;
 }
 
 const clamp = (v: number, lim = 1): number => (Number.isFinite(v) ? Math.max(-lim, Math.min(lim, v)) : 0);
@@ -70,7 +74,8 @@ export function buildFeatures(ctx: FeatureContext, votes: Record<string, number>
   f.fundingExt = d ? clamp(-Math.tanh(d.funding / 0.0005)) : 0;
 
   const timeLeftSec = ctx.window.end - ctx.nowSec;
-  const lastClose = ctx.bars1s.length ? ctx.bars1s[ctx.bars1s.length - 1]!.c : NaN;
+  // The model was trained on Binance-futures prices; live passes the futures close as refClose.
+  const lastClose = ctx.refClose ?? (ctx.bars1s.length ? ctx.bars1s[ctx.bars1s.length - 1]!.c : NaN);
   const distZ =
     Number.isFinite(atr1m) && atr1m > 0
       ? clamp((lastClose - ctx.priceToBeat) / (atr1m * Math.sqrt(Math.max(timeLeftSec, 1) / 60)), 6)
@@ -109,7 +114,8 @@ function isotonic(calib: { x: number[]; y: number[] }, p: number): number {
   return y[i - 1]! + w * (y[i]! - y[i - 1]!);
 }
 
-export function predictUp(spec: ModelSpec, features: number[]): number {
+/** The logistic output before calibration and clamping (for fitting calibration maps). */
+export function predictRaw(spec: ModelSpec, features: number[]): number {
   if (
     spec.featureNames.length !== FEATURE_NAMES.length ||
     spec.featureNames.some((k, i) => k !== FEATURE_NAMES[i])
@@ -119,8 +125,14 @@ export function predictUp(spec: ModelSpec, features: number[]): number {
   if (features.length !== spec.weights.length) throw new Error('feature vector length does not match weights');
   let z = spec.bias;
   for (let i = 0; i < features.length; i++) z += spec.weights[i]! * features[i]!;
-  const raw = sigmoid(z);
-  return spec.calib ? isotonic(spec.calib, raw) : raw;
+  return sigmoid(z);
+}
+
+/** P(up): raw logistic, through the isotonic map if any, clamped into config.pClamp. */
+export function predictUp(spec: ModelSpec, features: number[]): number {
+  const raw = predictRaw(spec, features);
+  const p = spec.calib ? isotonic(spec.calib, raw) : raw;
+  return Math.min(config.pClamp.hi, Math.max(config.pClamp.lo, p));
 }
 
 /** Validates an untrusted model JSON object; throws a clear error when invalid. */
@@ -145,8 +157,18 @@ export function parseModelSpec(json: unknown): ModelSpec {
     const ok = (a: unknown): a is number[] => Array.isArray(a) && a.every((v) => typeof v === 'number' && Number.isFinite(v));
     if (!ok(c.x) || !ok(c.y) || c.x.length !== c.y.length || c.x.length === 0) bad('calib needs equal-length finite x and y arrays');
     const x = c.x as number[];
-    if (x.some((v, i) => i > 0 && v <= x[i - 1]!)) bad('calib.x must be strictly increasing');
-    calib = { x, y: c.y as number[] };
+    const y = c.y as number[];
+    if (x.some((v, i) => i > 0 && v < x[i - 1]!)) bad('calib.x must be non-decreasing');
+    if (y.some((v) => v < 0 || v > 1)) bad('calib.y must be in [0, 1]');
+    if (y.some((v, i) => i > 0 && v < y[i - 1]!)) bad('calib.y must be non-decreasing');
+    calib = { x, y };
   }
-  return { version: o.version as string, kind: o.kind as MarketKind, featureNames: names, weights: w as number[], bias: o.bias as number, calib };
+  const spec: ModelSpec = { version: o.version as string, kind: o.kind as MarketKind, featureNames: names, weights: w as number[], bias: o.bias as number, calib };
+  const isDate = (v: unknown) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
+  for (const k of ['trainFrom', 'trainTo'] as const) {
+    if (o[k] === undefined) continue;
+    if (!isDate(o[k])) bad(`${k} must be a YYYY-MM-DD string`);
+    spec[k] = o[k] as string;
+  }
+  return spec;
 }

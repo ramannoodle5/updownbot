@@ -132,7 +132,24 @@ export class Runner {
   private readonly log: (msg: string) => void;
   private readonly hooks: RunnerHooks;
 
-  private readonly onTrade = (t: Trade): void => this.agg.add(t);
+  /**
+   * Binance-futures-only 1s close series (flat bars, close only). The model is trained on futures
+   * prices, so the estimated price to beat and distZ's last price come from here (§3, review ruling).
+   */
+  private futBars: Bar[] = [];
+  /** Last futures trade price per open second, and the newest futures trade time. */
+  private readonly futBySec = new Map<number, number>();
+  private futLastMs = -Infinity;
+  private futStaleLogged = false;
+  /** This tick's futures series (null → stale, use the mixed bars). */
+  private futRef: Bar[] | null = null;
+
+  private readonly onTrade = (t: Trade): void => {
+    this.agg.add(t);
+    if (t.venue !== 'binance-fut') return;
+    this.futBySec.set(Math.floor(t.tsMs / 1000), t.price);
+    this.futLastMs = Math.max(this.futLastMs, t.tsMs);
+  };
   private readonly onBook = (b: BookSnapshot): void => void (this.book = b);
   private readonly onDeriv = (d: DerivSnapshot): void => void (this.deriv = d);
 
@@ -165,6 +182,7 @@ export class Runner {
   async tick(nowSec: number): Promise<void> {
     try {
       this.closeBars(nowSec);
+      this.futRef = this.futuresRef(nowSec);
       const healthy = this.deps.health.healthy(this.nowMs());
       if (healthy !== this.lastHealthy) {
         this.lastHealthy = healthy;
@@ -221,6 +239,7 @@ export class Runner {
   private closeBars(nowSec: number): void {
     const lastT = this.bars.at(-1)?.t ?? -Infinity;
     const closed = this.agg.closeUpTo(nowSec).filter((b) => b.t > lastT);
+    this.closeFutures(nowSec);
     if (closed.length === 0) return;
     this.bars.push(...closed);
     if (this.bars.length > MAX_BARS + 600) this.bars = this.bars.slice(-MAX_BARS);
@@ -236,10 +255,38 @@ export class Runner {
   }
 
   /** Buffered bars with t >= fromSec (the buffer is sorted by t). */
-  private since(fromSec: number): Bar[] {
-    let i = this.bars.length;
-    while (i > 0 && this.bars[i - 1]!.t >= fromSec) i--;
-    return this.bars.slice(i);
+  private since(fromSec: number, bars = this.bars): Bar[] {
+    let i = bars.length;
+    while (i > 0 && bars[i - 1]!.t >= fromSec) i--;
+    return bars.slice(i);
+  }
+
+  /** Extends the futures-only series to nowSec − 1 (seconds without a futures trade repeat the last close). */
+  private closeFutures(nowSec: number): void {
+    let last = this.futBars.at(-1);
+    let t = last ? last.t + 1 : Math.min(...this.futBySec.keys());
+    for (; t < nowSec; t++) {
+      const c = this.futBySec.get(t) ?? last?.c;
+      this.futBySec.delete(t);
+      if (c === undefined) continue;
+      last = fromRow({ t, o: c, h: c, l: c, c, buyVol: 0, sellVol: 0 });
+      this.futBars.push(last);
+    }
+    for (const k of this.futBySec.keys()) if (k < nowSec) this.futBySec.delete(k);
+    if (this.futBars.length > 1200) this.futBars = this.futBars.slice(-900);
+  }
+
+  /** The futures-only series, or null (logged once per outage) when futures trades are stale. */
+  private futuresRef(nowSec: number): Bar[] | null {
+    const fresh = this.futBars.length > 0 && nowSec * 1000 - this.futLastMs <= config.staleFeedMs;
+    if (fresh) {
+      if (this.futStaleLogged) this.log('futures reference fresh again');
+      this.futStaleLogged = false;
+      return this.futBars;
+    }
+    if (!this.futStaleLogged) this.log('futures reference stale: price to beat (est.) and distZ use the mixed series');
+    this.futStaleLogged = true;
+    return null;
   }
 
   /** Every STATE_EVERY_SEC: feed health and the heartbeat to engine_state (for /admin and /status). */
@@ -276,7 +323,8 @@ export class Runner {
     const spec = this.model(kind);
     let ev: Evaluation | null = null;
     if (ptb !== null && this.bars.length > 0) {
-      const ctx = buildContext({ nowSec, window: w, priceToBeat: ptb, bars1s: this.bars, book: this.book, deriv: this.deriv });
+      const refClose = this.futRef?.at(-1)?.c;
+      const ctx = buildContext({ nowSec, window: w, priceToBeat: ptb, bars1s: this.bars, book: this.book, deriv: this.deriv, refClose });
       ev = evaluate(ctx, spec);
     }
 
@@ -375,13 +423,14 @@ export class Runner {
   }
 
   /**
-   * Chainlink TWAP at the window start, else the exchange twap60 (est.); a resumed call keeps its
-   * recorded value. Publishes on change.
+   * Chainlink TWAP at the window start, else the Binance-futures twap60 (est.; the mixed series
+   * while futures are stale); a resumed call keeps its recorded value. Publishes on change.
    */
   private updatePriceToBeat(slot: Slot, force: boolean): void {
     const start = slot.state.window.start;
     const chainlink = this.deps.chainlink.valueAt(start);
-    const value = slot.state.priceToBeat ?? chainlink ?? twap60(this.since(start - 60), start);
+    const futTwap = this.futRef ? twap60(this.since(start - 60, this.futRef), start) : null;
+    const value = slot.state.priceToBeat ?? chainlink ?? futTwap ?? twap60(this.since(start - 60), start);
     const est = chainlink === null;
     if (!force && value === slot.ptb && est === slot.ptbEst) return;
     slot.ptb = value;

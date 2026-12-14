@@ -5,7 +5,7 @@ import { type Bar, FEATURE_NAMES } from '@dexup/core';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { writeBars } from '../src/buildBars';
 import { type Dataset, buildDataset } from '../src/dataset';
-import { availableDates, buildDayRows, cachePath, loadDataset, readDayCache, writeDayCache } from '../src/datasetFiles';
+import { FEATURE_VERSION, availableDates, buildDayRows, cachePath, loadDataset, readDayCache, sourceHash, writeDayCache } from '../src/datasetFiles';
 
 const D1 = Date.parse('2026-12-06T00:00:00Z') / 1000;
 
@@ -35,6 +35,14 @@ describe('dataset day files', () => {
     writeBars(join(barsDir, '2026-12-07.bin'), d2);
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('keys the cache on a hash of the core and dataset source (feature version)', () => {
+    expect(FEATURE_VERSION).toMatch(/^[0-9a-f]{12}$/);
+    const p = cachePath('/c', '5m', 5, '2026-12-06');
+    expect(p).toBe(join('/c', 'dataset', `5m-s5-${FEATURE_VERSION}`, '2026-12-06.bin'));
+    expect(sourceHash([['a.ts', 'x']])).not.toBe(sourceHash([['a.ts', 'y']]));
+    expect(sourceHash([['a.ts', 'x']])).toBe(sourceHash([['a.ts', 'x']]));
+  });
 
   it('lists the dates that have bars', () => {
     expect(availableDates(barsDir)).toEqual(['2026-12-06', '2026-12-07']);

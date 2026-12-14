@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { gammaMarket, getJson, priceAt, priceHistory } from '../src/polymarket';
+import { bucketPrice, gammaMarket, getJson, priceAt, priceHistory } from '../src/polymarket';
 import { gammaItem, stubFetch } from './stubFetch';
 
 const SLUG = 'btc-updown-5m-1797112800';
@@ -57,6 +57,22 @@ describe('priceHistory', () => {
   });
 });
 
+describe('priceHistory pagination', () => {
+  it('follows pagination.has_more with the next cursor', async () => {
+    const f = stubFetch((u) =>
+      u.searchParams.get('cursor') === 'c2'
+        ? { body: { data: [{ timestamp: 160, price: 0.6, resolution_seconds: 60 }], pagination: { has_more: false, next_cursor: null } } }
+        : { body: { data: [{ timestamp: 100, price: 0.4, resolution_seconds: 60 }], pagination: { has_more: true, next_cursor: 'c2' } } },
+    );
+    expect(await priceHistory('1', 100, 300, { fetch: f })).toEqual([
+      { t: 100, p: 0.4, res: 60 },
+      { t: 160, p: 0.6, res: 60 },
+    ]);
+    expect(f.calls).toHaveLength(2);
+    expect(new URL(f.calls[1]!).searchParams.get('cursor')).toBe('c2');
+  });
+});
+
 describe('priceAt', () => {
   const h = [
     { t: 100, p: 0.4, res: 60 },
@@ -67,6 +83,27 @@ describe('priceAt', () => {
     expect(priceAt(h, 160)).toBe(0.4);
     expect(priceAt(h, 219)).toBe(0.4);
     expect(priceAt(h, 220)).toBe(0.6);
+  });
+  it('caps the age at 60 s after the observation window closed (older → no price)', () => {
+    expect(priceAt(h, 280)).toBe(0.6); // closed at 220, 60 s old
+    expect(priceAt(h, 281)).toBeNull();
+    expect(priceAt(h, 281, 120)).toBe(0.6);
+  });
+});
+
+describe('bucketPrice', () => {
+  it('returns the bucket containing t (pessimistic: may include later moves)', () => {
+    const h = [
+      { t: 100, p: 0.4, res: 60 },
+      { t: 160, p: 0.6, res: 60 },
+      { t: 300, p: 0.99, res: 0 },
+    ];
+    expect(bucketPrice(h, 99)).toBeNull();
+    expect(bucketPrice(h, 100)).toBe(0.4);
+    expect(bucketPrice(h, 159)).toBe(0.4);
+    expect(bucketPrice(h, 165)).toBe(0.6);
+    expect(bucketPrice(h, 230)).toBeNull(); // gap
+    expect(bucketPrice(h, 300)).toBe(0.99); // exact tick
   });
 });
 

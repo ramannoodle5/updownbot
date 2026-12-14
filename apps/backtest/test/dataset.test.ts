@@ -90,6 +90,27 @@ describe('appendFilled', () => {
   });
 });
 
+describe('windows over flat-filled gaps', () => {
+  it('skips a window whose start or end TWAP span has fewer than 30 seconds with real trades', () => {
+    const labels = windowLabels([bars], '5m');
+    const a = labels[10]!; // gap over its start span
+    const b = labels[20]!; // gap over its end span
+    const gappy = bars.map((x) =>
+      (x.t >= a.start - 60 && x.t < a.start - 25) || (x.t >= b.start + 240 && x.t < b.start + 300) ? { ...x, trades: 0 } : x,
+    );
+    const got = windowLabels([gappy], '5m').map((l) => l.slug);
+    expect(got).not.toContain(a.slug);
+    expect(got).not.toContain(b.slug);
+    // each gap sits on a boundary shared by two windows (end TWAP of one = start TWAP of the next)
+    expect(got).not.toContain(labels[9]!.slug);
+    expect(got).not.toContain(labels[21]!.slug);
+    expect(got).toHaveLength(labels.length - 4);
+    // 25 traded seconds is < 30 → skipped; but a short 20 s gap (40 traded seconds) is kept
+    const short = bars.map((x) => (x.t >= a.start - 60 && x.t < a.start - 40 ? { ...x, trades: 0 } : x));
+    expect(windowLabels([short], '5m').map((l) => l.slug)).toContain(a.slug);
+  });
+});
+
 describe('windowLabels', () => {
   it('labels every window whose start and end TWAPs exist, matching the dataset', () => {
     const labels = windowLabels([bars], '5m');

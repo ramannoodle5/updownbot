@@ -9,22 +9,16 @@ import {
   takerFee,
   windowFor,
 } from '@dexup/core';
-import type { Dataset } from './dataset';
-import { type Outcome, type PmDeps, type PricePoint, gammaMarket, mapLimit, priceAt, priceHistory } from './polymarket';
+import { type Dataset, dateOf } from './dataset';
+import { type Outcome, type PmDeps, type PricePoint, bucketPrice, gammaMarket, mapLimit, priceAt, priceHistory } from './polymarket';
 import { scoreRow, toEvaluation } from './score';
+import { bootstrapMean, fmtRate, quantiles } from './stats';
 
 /** Historical asks are approximated as the price-history price plus this (§7). */
 export const ASK_SPREAD = 0.01;
-const SHOWN: Grade[] = ['A+', 'A', 'B'];
-
-export interface GradeStats {
-  calls: number;
-  wins: number;
-  losses: number;
-  voids: number;
-  /** Sum over calls of profit per $1 staked. */
-  pnl: number;
-}
+export const CAVEAT = 'Backtest ROI is an estimate, not a customer number. Real ROI comes from paper-mode fills.';
+const SHOWN = ['A+', 'A', 'B'] as const;
+type Shown = (typeof SHOWN)[number];
 
 export interface SimCall {
   slug: string;
@@ -32,32 +26,47 @@ export interface SimCall {
   grade: Grade;
   p: number;
   publishedSec: number;
+  /** Seconds from window start to publish. */
+  secToPublish: number;
   askAtPublish: number;
-  entry: number;
+  /** Optimistic entry: last closed one-minute bucket at publish + 10 s, plus the spread. */
+  entryOpt: number;
+  /** Pessimistic entry: the bucket containing publish + 10 s (may include later moves), plus the spread. */
+  entryPess: number;
   outcome: Outcome;
-  pnl: number;
+  /** Profit per $1 staked at each entry. */
+  pnlOpt: number;
+  pnlPess: number;
 }
 
 export interface EdgeSimResult {
   kind: MarketKind;
   windows: number;
+  /** Distinct UTC dates of the windows. */
+  days: string[];
   simulated: number;
   skippedNoMarket: number;
   skippedNoHistory: number;
   noCall: number;
-  byGrade: Record<'A+' | 'A' | 'B', GradeStats>;
+  /** Calls dropped because no fresh entry price existed at publish + 10 s. */
+  noEntry: number;
+  /** Published A+/A/B calls (at most one per window). */
   calls: SimCall[];
 }
 
-const ask = (hist: PricePoint[], t: number): number | null => {
-  const p = priceAt(hist, t);
-  return p === null ? null : Math.min(0.99, p + ASK_SPREAD);
+const withSpread = (p: number | null): number | null => (p === null ? null : Math.min(0.99, p + ASK_SPREAD));
+const ask = (hist: PricePoint[], t: number) => withSpread(priceAt(hist, t));
+
+const pnlOf = (entry: number, outcome: Outcome, direction: Direction): number => {
+  const cost = entry + takerFee(entry);
+  return outcome === 'VOID' ? 0.5 / cost - 1 : outcome === direction ? 1 / cost - 1 : -1;
 };
 
 /**
  * Replays the callout state machine over the dataset's rows for windows with Polymarket price
- * history, using `price + 0.01` as the ask. Entry = the ask 10 s after publish (the live entry is
- * a $100 fill from the book at that time; we only have prices). Outcomes are Polymarket's own.
+ * history, using `price + 0.01` as the ask (prices older than 60 s count as missing). Each call
+ * gets two entries 10 s after publish: optimistic (the last closed one-minute bucket) and
+ * pessimistic (the bucket containing that moment). Outcomes are Polymarket's own.
  * Profit per $1: win → 1/(entry+fee) − 1, loss → −1, VOID (50/50) → 0.5/(entry+fee) − 1.
  * Windows not listed on Gamma, unresolved, or without history are skipped and counted.
  */
@@ -76,11 +85,12 @@ export async function edgeSim(
   const r: EdgeSimResult = {
     kind,
     windows: rowsBySlug.size,
+    days: [...new Set([...rowsBySlug.values()].map((rows) => dateOf(windowFor(kind, ds.meta[rows[0]!]!.tSec).start)))].sort(),
     simulated: 0,
     skippedNoMarket: 0,
     skippedNoHistory: 0,
     noCall: 0,
-    byGrade: { 'A+': empty(), A: empty(), B: empty() },
+    noEntry: 0,
     calls: [],
   };
 
@@ -114,21 +124,26 @@ export async function edgeSim(
       const ev = step.events.find((e) => e.type === 'CALLOUT');
       if (ev?.type !== 'CALLOUT') continue;
       const c = ev.call;
+      if (!(SHOWN as readonly Grade[]).includes(c.grade)) return 'noCall' as const;
       const hist = c.direction === 'UP' ? up : down;
-      const entry = ask(hist, c.publishedSec + config.entryDelaySec) ?? c.askAtPublish;
-      const cost = entry + takerFee(entry);
+      const at = c.publishedSec + config.entryDelaySec;
+      const entryOpt = ask(hist, at);
+      const entryPess = withSpread(bucketPrice(hist, at));
+      if (entryOpt === null || entryPess === null) return 'noEntry' as const;
       const outcome = market.outcome;
-      const pnl = outcome === 'VOID' ? 0.5 / cost - 1 : outcome === c.direction ? 1 / cost - 1 : -1;
       return {
         slug,
         direction: c.direction,
         grade: c.grade,
         p: c.p,
         publishedSec: c.publishedSec,
+        secToPublish: c.publishedSec - w.start,
         askAtPublish: c.askAtPublish,
-        entry,
+        entryOpt,
+        entryPess,
         outcome,
-        pnl,
+        pnlOpt: pnlOf(entryOpt, outcome, c.direction),
+        pnlPess: pnlOf(entryPess, outcome, c.direction),
       } satisfies SimCall;
     }
     return 'noCall' as const;
@@ -140,44 +155,109 @@ export async function edgeSim(
     else {
       r.simulated++;
       if (x === 'noCall') r.noCall++;
-      else if (SHOWN.includes(x.grade)) {
-        const g = r.byGrade[x.grade as 'A+' | 'A' | 'B'];
-        g.calls++;
-        g.pnl += x.pnl;
-        if (x.outcome === 'VOID') g.voids++;
-        else if (x.outcome === x.direction) g.wins++;
-        else g.losses++;
-        r.calls.push(x);
-      }
+      else if (x === 'noEntry') r.noEntry++;
+      else r.calls.push(x);
     }
   }
   return r;
 }
 
-function empty(): GradeStats {
-  return { calls: 0, wins: 0, losses: 0, voids: 0, pnl: 0 };
+/** Concatenates per-fold results (folds test disjoint windows). */
+export function mergeEdge(kind: MarketKind, list: EdgeSimResult[]): EdgeSimResult {
+  const out: EdgeSimResult = { kind, windows: 0, days: [], simulated: 0, skippedNoMarket: 0, skippedNoHistory: 0, noCall: 0, noEntry: 0, calls: [] };
+  for (const e of list) {
+    for (const k of ['windows', 'simulated', 'skippedNoMarket', 'skippedNoHistory', 'noCall', 'noEntry'] as const) out[k] += e[k];
+    out.days.push(...e.days);
+    out.calls.push(...e.calls);
+  }
+  out.days = [...new Set(out.days)].sort();
+  return out;
+}
+
+export interface GradeSummary {
+  calls: number;
+  wins: number;
+  losses: number;
+  voids: number;
+  /** Mean profit per $1 staked, and its window-level bootstrap 90% interval. */
+  roiOpt: number;
+  roiPess: number;
+  ciOpt: [number, number];
+  ciPess: [number, number];
+}
+
+/** Per-grade and overall stats. Each call is its own window, so the bootstrap resamples windows. */
+export function summarize(calls: SimCall[]): Record<Shown | 'All', GradeSummary> {
+  const one = (list: SimCall[]): GradeSummary => {
+    const opt = list.map((c) => c.pnlOpt);
+    const pess = list.map((c) => c.pnlPess);
+    const mean = (v: number[]) => (v.length ? v.reduce((a, b) => a + b, 0) / v.length : NaN);
+    return {
+      calls: list.length,
+      wins: list.filter((c) => c.outcome !== 'VOID' && c.outcome === c.direction).length,
+      losses: list.filter((c) => c.outcome !== 'VOID' && c.outcome !== c.direction).length,
+      voids: list.filter((c) => c.outcome === 'VOID').length,
+      roiOpt: mean(opt),
+      roiPess: mean(pess),
+      ciOpt: bootstrapMean(opt, 1000, 0.9, 1),
+      ciPess: bootstrapMean(pess, 1000, 0.9, 2),
+    };
+  };
+  return {
+    'A+': one(calls.filter((c) => c.grade === 'A+')),
+    A: one(calls.filter((c) => c.grade === 'A')),
+    B: one(calls.filter((c) => c.grade === 'B')),
+    All: one(calls),
+  };
 }
 
 const pct = (v: number) => `${(v * 100).toFixed(1)}%`;
+const roi = (v: number, ci: [number, number]) => (Number.isNaN(v) ? '–' : `${pct(v)} (${(ci[0] * 100).toFixed(1)} to ${pct(ci[1])})`);
 
-export function formatEdgeSim(r: EdgeSimResult): string {
+/** Applies the IN-SAMPLE label to every line of a markdown block (table separators excepted). */
+export function labelInSample(md: string): string {
+  return md
+    .split('\n')
+    .map((l) => {
+      if (!l.trim() || /^\|[-| ]+\|$/.test(l)) return l;
+      if (l.startsWith('|')) return l.replace(/^\| /, '| IN-SAMPLE ');
+      return `IN-SAMPLE: ${l}`;
+    })
+    .join('\n');
+}
+
+export function formatEdgeSim(r: EdgeSimResult, o: { inSample?: boolean } = {}): string {
+  const s = summarize(r.calls);
+  const nDays = r.days.length;
+  const tp = r.calls.map((c) => c.secToPublish);
+  const [min, p25, med, p75, max] = quantiles(tp, [0, 0.25, 0.5, 0.75, 1]);
   const lines = [
-    `Windows: ${r.windows}, simulated ${r.simulated} (${r.noCall} without a call). Skipped: ${r.skippedNoMarket} not listed or unresolved, ${r.skippedNoHistory} without price history.`,
+    `> ${CAVEAT}`,
     '',
-    '| Grade | Calls | Win rate | Wins | Losses | Voids | ROI per call |',
-    '|---|---|---|---|---|---|---|',
+    `${r.windows} windows over ${nDays} ${nDays === 1 ? 'day' : 'days'}: simulated ${r.simulated} (${r.noCall} without an A+/A/B call, ${r.noEntry} calls without a fresh entry price). Skipped: ${r.skippedNoMarket} not listed or unresolved, ${r.skippedNoHistory} without price history.`,
+    '',
+    'Asks are the one-minute price + 0.01; a price more than 60 s past its bucket close counts as missing. Entry 10 s after publish: **ROI optimistic** uses the last closed bucket, **ROI pessimistic** the bucket containing that moment. Win rate: Wilson 95% interval (voids excluded). ROI: mean profit per $1 per call with a window-level bootstrap 90% interval (1000 resamples).',
+    '',
+    `| Grade | Calls | Win rate (95% CI) | Wins | Losses | Voids | ROI optimistic (90% CI) | ROI pessimistic (90% CI) |`,
+    '|---|---|---|---|---|---|---|---|',
   ];
-  const total = empty();
-  for (const g of SHOWN) {
-    const s = r.byGrade[g as 'A+' | 'A' | 'B'];
-    for (const k of Object.keys(total) as (keyof GradeStats)[]) total[k] += s[k];
-    lines.push(row(g, s));
+  for (const g of [...SHOWN, 'All'] as const) {
+    const x = s[g];
+    lines.push(`| ${g} | ${x.calls} | ${fmtRate(x.wins, x.wins + x.losses)} | ${x.wins} | ${x.losses} | ${x.voids} | ${roi(x.roiOpt, x.ciOpt)} | ${roi(x.roiPess, x.ciPess)} |`);
   }
-  lines.push(row('All', total));
-  return lines.join('\n');
-
-  function row(name: string, s: GradeStats): string {
-    const decided = s.wins + s.losses;
-    return `| ${name} | ${s.calls} | ${decided ? pct(s.wins / decided) : '–'} | ${s.wins} | ${s.losses} | ${s.voids} | ${s.calls ? pct(s.pnl / s.calls) : '–'} |`;
+  lines.push('');
+  if (tp.length) {
+    lines.push(`Time to publish (seconds after window start, n = ${tp.length}): min ${min} s, p25 ${p25} s, median ${med} s, p75 ${p75} s, max ${max} s.`, '');
+    const bin = r.kind === '5m' ? 30 : 60;
+    const counts = new Map<number, number>();
+    for (const t of tp) counts.set(Math.floor(t / bin) * bin, (counts.get(Math.floor(t / bin) * bin) ?? 0) + 1);
+    lines.push('| Published at | Calls | |', '|---|---|---|');
+    for (const [k, n] of [...counts.entries()].sort((a, b) => a[0] - b[0])) {
+      lines.push(`| ${k}–${k + bin - 1} s | ${n} | ${'#'.repeat(Math.max(1, Math.round((n / tp.length) * 40)))} |`);
+    }
+  } else {
+    lines.push('Time to publish: no calls.');
   }
+  const md = lines.join('\n');
+  return o.inSample ? labelInSample(md) : md;
 }

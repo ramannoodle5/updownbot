@@ -7,6 +7,10 @@ export interface GradeRule {
 
 const config = {
   minEdge: 0.04,
+  /** Never publish when the called side's ask is above this; maxPrice is capped at it too. */
+  maxAsk: 0.85,
+  /** predictUp output is clamped into [lo, hi] (calibrated or not). */
+  pClamp: { lo: 0.02, hi: 0.98 },
   earliestSec: 5,
   cutoffSec: { '5m': 60, '15m': 180 } as const,
   warnBelowP: 0.45,

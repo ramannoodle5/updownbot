@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import {
-  type Bar, type Level, type MarketWindow, type PublishedCall, type Trade, type Venue, V0_MODEL, twap60,
+  type Bar, type Level, type MarketKind, type MarketWindow, type ModelSpec, type PublishedCall, type Trade, type Venue, V0_MODEL, twap60,
 } from '@dexup/core';
 import { describe, expect, it } from 'vitest';
 import { makeBars } from '../../../packages/core/test/fixtures.ts';
@@ -107,6 +107,7 @@ function setup(opts: {
   asks?: Level[];
   bid?: number;
   healthy?: boolean;
+  model?: (kind: MarketKind) => ModelSpec;
 } = {}) {
   const hub = new EventEmitter<FeedHubEvents>();
   const bus = new Bus();
@@ -134,7 +135,7 @@ function setup(opts: {
     repo: db.repo,
     bus,
     publicMode: opts.publicMode ?? false,
-    model: (kind) => V0_MODEL(kind),
+    model: opts.model ?? ((kind) => V0_MODEL(kind)),
     schedule: (fn, ms) => void scheduled.push({ fn, ms }),
     nowMs: () => clockSec * 1000,
     log: (m) => void logs.push(m),
@@ -252,6 +253,8 @@ describe('Runner', () => {
   it('window rollover emits window message with priceToBeat; est=true when chainlink unavailable', async () => {
     const bars = flat(1200);
     const r = setup();
+    const futLast = new Map<number, number>(); // last Binance-futures trade price per second
+    r.hub.on('trade', (t) => void (t.venue === 'binance-fut' && futLast.set(Math.floor(t.tsMs / 1000), t.price)));
     await r.play(bars, OPEN - 600, OPEN - 600);
     const first = r.msgs.filter((m) => m.t === 'window');
     expect(first.map((m) => m.t === 'window' && m.window.kind)).toEqual(['5m', '15m']);
@@ -265,8 +268,16 @@ describe('Runner', () => {
       expect(m.window.start).toBe(OPEN);
       expect(m.priceToBeatEst).toBe(true);
       expect(m.priceToBeat).not.toBeNull();
-      const closes = r.msgs.flatMap((x) => (x.t === 'bar' ? [x.bar] : []));
-      expect(m.priceToBeat).toBeCloseTo(twap60(closes, OPEN)!, 9);
+      // est. = twap60 of the futures-only series (the model's training prices), not the mixed bars
+      let c = NaN;
+      let sum = 0;
+      for (let t = OPEN - 120; t < OPEN; t++) {
+        c = futLast.get(t) ?? c;
+        if (t >= OPEN - 60) sum += c;
+      }
+      expect(m.priceToBeat).toBeCloseTo(sum / 60, 9);
+      const mixed = twap60(r.msgs.flatMap((x) => (x.t === 'bar' ? [x.bar] : [])), OPEN)!;
+      expect(Math.abs(m.priceToBeat! - mixed)).toBeGreaterThan(1e-6);
     }
     // The previous windows' market waits were aborted; the new ones are tracked once found.
     expect(r.waits.filter((w) => w.window.start < OPEN).every((w) => w.signal.aborted)).toBe(true);
@@ -451,6 +462,60 @@ describe('Runner', () => {
     expect(snap.bars1m).toHaveLength(300);
     expect(snap.bars1m.at(-1)!.t).toBe(Math.floor((T0 + 19_999) / 60) * 60);
     r.runner.stop();
+  });
+
+  describe('futures reference price (the model is trained on Binance-futures prices)', () => {
+    /** distZ-only model: direction = sign(refClose − priceToBeat). */
+    const distZOnly = (kind: '5m' | '15m') => {
+      const s = V0_MODEL(kind);
+      return { ...s, weights: s.weights.map((_, i) => (s.featureNames[i] === 'distZ' ? 5 : 0)) };
+    };
+    /**
+     * Futures trade at 100 000 before OPEN and 99 990 after; Coinbase trades last in every second
+     * at +50 before OPEN and 100 060 after. Futures-only: price fell below the start TWAP (DOWN).
+     * Mixed series: it rose above it (UP).
+     */
+    function run(withFutures: boolean) {
+      const r = setup({ model: distZOnly });
+      let id = 0;
+      const second = (t: number) => {
+        const fut = t < OPEN ? 100_000 : 99_990;
+        const cb = t < OPEN ? 100_050 : 100_060;
+        if (withFutures) r.hub.emit('trade', { venue: 'binance-fut', id: `f${id++}`, tsMs: t * 1000 + 100, price: fut, size: 1, side: 'buy' });
+        r.hub.emit('trade', { venue: 'coinbase', id: `c${id++}`, tsMs: t * 1000 + 500, price: cb, size: 1, side: 'sell' });
+      };
+      return { r, second };
+    }
+    async function play(withFutures: boolean) {
+      const { r, second } = run(withFutures);
+      for (let t = OPEN - 1200; t < OPEN + 10; t++) {
+        second(t);
+        if (t >= OPEN - 70) await r.runner.tick(t + 1);
+      }
+      await r.runner.flush();
+      return r;
+    }
+
+    it('price to beat (est.) is twap60 of the futures-only series and distZ uses the futures close', async () => {
+      const r = await play(true);
+      const win = r.msgs.filter((m) => m.t === 'window' && m.window.start === OPEN);
+      expect(win.length).toBeGreaterThan(0);
+      for (const m of win) expect(m).toMatchObject({ priceToBeat: 100_000, priceToBeatEst: true });
+      const scans = r.msgs.filter((m) => m.t === 'scan' && m.kind === '5m').slice(-3);
+      expect(scans.length).toBe(3);
+      for (const s of scans) expect(s).toMatchObject({ direction: 'DOWN' });
+      r.runner.stop();
+    });
+
+    it('falls back to the mixed series, and logs it, when futures are stale', async () => {
+      const r = await play(false);
+      const win = r.msgs.filter((m) => m.t === 'window' && m.window.start === OPEN).at(-1);
+      expect(win).toMatchObject({ priceToBeat: 100_050, priceToBeatEst: true });
+      const scans = r.msgs.filter((m) => m.t === 'scan' && m.kind === '5m').slice(-3);
+      for (const s of scans) expect(s).toMatchObject({ direction: 'UP' });
+      expect(r.logs.filter((l) => /futures reference stale/.test(l))).toHaveLength(1);
+      r.runner.stop();
+    });
   });
 
   it('warms the bar buffer from the database on start', async () => {

@@ -34,6 +34,15 @@ describe('worthIt', () => {
   it('passes exactly at minEdge', () => {
     expect(worthIt(0.6, 0.56, () => 0).pass).toBe(true);
   });
+  it('never passes when the ask is above config.maxAsk (0.85), and caps maxPrice at maxAsk', () => {
+    expect(config.maxAsk).toBe(0.85);
+    expect(worthIt(0.98, 0.85, () => 0).pass).toBe(true);
+    const r = worthIt(0.98, 0.86, () => 0);
+    expect(r.edge).toBeCloseTo(0.12, 10);
+    expect(r.pass).toBe(false);
+    expect(r.maxPrice).toBe(0.85);
+    expect(worthIt(0.7, 0.55, () => 0).maxPrice).toBeCloseTo(0.66, 10); // below the cap: unchanged
+  });
   it('subtracts the default taker fee', () => {
     const r = worthIt(0.7, 0.5);
     expect(r.edge).toBeCloseTo(0.7 - 0.5 - 0.0125, 10);

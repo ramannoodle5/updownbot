@@ -1,7 +1,7 @@
-import { createHash } from 'node:crypto';
+import { type Hash, createHash } from 'node:crypto';
 import { createWriteStream, existsSync, mkdirSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { Readable } from 'node:stream';
+import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
 export type BinanceMarket = 'futures' | 'spot';
@@ -29,9 +29,43 @@ export function dateRange(from: string, to: string): string[] {
   return out;
 }
 
+export interface DownloadOptions {
+  /** Retries after the first attempt (default 3). */
+  retries?: number;
+  /** Base backoff, doubled per retry (default 2000 ms). */
+  retryDelayMs?: number;
+  /** Timeout of the checksum request (default 30 s). */
+  checksumTimeoutMs?: number;
+  /** Timeout of the whole zip transfer (default 15 min). */
+  zipTimeoutMs?: number;
+}
+
+class HttpError extends Error {
+  constructor(
+    msg: string,
+    readonly retryable: boolean,
+  ) {
+    super(msg);
+  }
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Hashes the bytes flowing through the pipeline. */
+function hashing(hash: Hash): Transform {
+  return new Transform({
+    transform(chunk: Buffer, _enc, cb) {
+      hash.update(chunk);
+      cb(null, chunk);
+    },
+  });
+}
+
 /**
  * Downloads one daily zip into `{rawDir}/{market}/`, verifying it against the published
- * `.CHECKSUM` (sha256). Writes to `.part` first so a failed or mismatched download leaves nothing.
+ * `.CHECKSUM` (sha256, computed by a Transform inside the write pipeline). Writes to `.part`
+ * first so a failed or mismatched download leaves nothing. Every request has a timeout; network
+ * errors, timeouts, 429/5xx and checksum mismatches are retried up to 3 times with backoff.
  * Returns 'skipped' when the zip is already present.
  */
 export async function downloadDay(
@@ -39,25 +73,38 @@ export async function downloadDay(
   date: string,
   rawDir: string,
   fetchFn: typeof fetch = fetch,
+  o: DownloadOptions = {},
 ): Promise<'downloaded' | 'skipped'> {
   const dest = rawZipPath(rawDir, market, date);
   if (existsSync(dest)) return 'skipped';
   mkdirSync(join(rawDir, market), { recursive: true });
-  const url = aggTradesUrl(market, date);
+  const retries = o.retries ?? 3;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await attemptDownload(aggTradesUrl(market, date), dest, fetchFn, o);
+      return 'downloaded';
+    } catch (err) {
+      const retryable = !(err instanceof HttpError) || err.retryable;
+      if (!retryable || attempt >= retries) throw err;
+      await sleep((o.retryDelayMs ?? 2000) * 2 ** attempt);
+    }
+  }
+}
 
-  const cs = await fetchFn(`${url}.CHECKSUM`);
-  if (!cs.ok) throw new Error(`${url}.CHECKSUM: HTTP ${cs.status}`);
+async function attemptDownload(url: string, dest: string, fetchFn: typeof fetch, o: DownloadOptions): Promise<void> {
+  const fail = (what: string, status: number) => new HttpError(`${what}: HTTP ${status}`, status === 429 || status >= 500);
+  const cs = await fetchFn(`${url}.CHECKSUM`, { signal: AbortSignal.timeout(o.checksumTimeoutMs ?? 30_000) });
+  if (!cs.ok) throw fail(`${url}.CHECKSUM`, cs.status);
   const expected = (await cs.text()).trim().split(/\s+/)[0]?.toLowerCase() ?? '';
-  if (!/^[0-9a-f]{64}$/.test(expected)) throw new Error(`${url}.CHECKSUM: unreadable checksum`);
+  if (!/^[0-9a-f]{64}$/.test(expected)) throw new HttpError(`${url}.CHECKSUM: unreadable checksum`, false);
 
-  const res = await fetchFn(url);
-  if (!res.ok || !res.body) throw new Error(`${url}: HTTP ${res.status}`);
+  const res = await fetchFn(url, { signal: AbortSignal.timeout(o.zipTimeoutMs ?? 15 * 60_000) });
+  if (!res.ok || !res.body) throw fail(url, res.status);
   const part = `${dest}.part`;
   const hash = createHash('sha256');
   try {
     const body = Readable.fromWeb(res.body as import('node:stream/web').ReadableStream<Uint8Array>);
-    body.on('data', (chunk: Buffer) => hash.update(chunk));
-    await pipeline(body, createWriteStream(part));
+    await pipeline(body, hashing(hash), createWriteStream(part));
     const actual = hash.digest('hex');
     if (actual !== expected) throw new Error(`${url}: checksum mismatch (expected ${expected}, got ${actual})`);
     renameSync(part, dest);
@@ -65,7 +112,6 @@ export async function downloadDay(
     rmSync(part, { force: true });
     throw err;
   }
-  return 'downloaded';
 }
 
 export async function download(opts: {
