@@ -1,0 +1,21 @@
+{
+  "_source": "recorded 2026-12-14 from wss://advanced-trade-ws.coinbase.com (update event)",
+  "channel": "market_trades",
+  "timestamp": "2026-12-14T05:48:51.125744776Z",
+  "sequence_num": 2,
+  "events": [
+    {
+      "type": "update",
+      "trades": [
+        {
+          "product_id": "BTC-USD",
+          "trade_id": "1185181918",
+          "price": "47335.06",
+          "size": "0.00000008",
+          "time": "2026-12-14T05:48:51.086239Z",
+          "side": "BUY"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "_source": "docs example (REST GET /fapi/v1/openInterest)",
+  "openInterest": "82145.312",
+  "symbol": "BTCUSDT",
+  "time": 1797227000000
+}

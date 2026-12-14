@@ -1,0 +1,14 @@
+{
+  "_source": "docs example (Binance spot WS returns HTTP 451 from this IP); layout from github.com/binance/binance-spot-api-docs web-socket-streams.md, values adapted to BTCUSDT",
+  "e": "aggTrade",
+  "E": 1797227000210,
+  "s": "BTCUSDT",
+  "a": 3456789012,
+  "p": "47318.01",
+  "q": "0.04211",
+  "f": 5123456789,
+  "l": 5123456790,
+  "T": 1797227000208,
+  "m": false,
+  "M": true
+}

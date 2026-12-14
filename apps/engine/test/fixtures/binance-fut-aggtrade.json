@@ -1,0 +1,18 @@
+{
+  "_source": "recorded 2026-12-14 from wss://fstream.binance.com/market/stream (m:true message)",
+  "stream": "btcusdt@aggTrade",
+  "data": {
+    "e": "aggTrade",
+    "E": 1797227607211,
+    "a": 3624849343,
+    "s": "BTCUSDT",
+    "p": "47307.10",
+    "q": "0.483",
+    "nq": "0.483",
+    "f": 8515602184,
+    "l": 8515602186,
+    "T": 1797227607061,
+    "m": true,
+    "st": 1
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "_source": "recorded 2026-12-14 from wss://stream.bybit.com/v5/public/linear",
+  "topic": "publicTrade.BTCUSDT",
+  "type": "snapshot",
+  "ts": 1797227719392,
+  "data": [
+    {
+      "T": 1797227719390,
+      "s": "BTCUSDT",
+      "S": "Buy",
+      "v": "0.032",
+      "p": "47313.70",
+      "L": "PlusTick",
+      "i": "f59663a1-7351-5f15-821c-06fd575bb605",
+      "BT": false,
+      "RPI": false,
+      "seq": 870665580242
+    }
+  ]
+}

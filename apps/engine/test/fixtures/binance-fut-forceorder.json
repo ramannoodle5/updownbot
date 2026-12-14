@@ -1,0 +1,23 @@
+{
+  "_source": "recorded 2026-12-14 from wss://fstream.binance.com/market/stream",
+  "stream": "btcusdt@forceOrder",
+  "data": {
+    "e": "forceOrder",
+    "E": 1797227798197,
+    "o": {
+      "s": "BTCUSDT",
+      "S": "BUY",
+      "o": "LIMIT",
+      "f": "IOC",
+      "q": "0.003",
+      "p": "47578.10",
+      "ap": "47391.00",
+      "X": "FILLED",
+      "l": "0.003",
+      "z": "0.003",
+      "T": 1797227797194,
+      "ps": "BTCUSDT",
+      "st": 1
+    }
+  }
+}

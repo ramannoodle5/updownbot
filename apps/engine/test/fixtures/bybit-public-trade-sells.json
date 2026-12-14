@@ -1,0 +1,44 @@
+{
+  "_source": "recorded 2026-12-14 from wss://stream.bybit.com/v5/public/linear (trimmed to 3 of 30 trades)",
+  "topic": "publicTrade.BTCUSDT",
+  "type": "snapshot",
+  "ts": 1797227608750,
+  "data": [
+    {
+      "T": 1797227608747,
+      "s": "BTCUSDT",
+      "S": "Sell",
+      "v": "0.001",
+      "p": "47308.70",
+      "L": "MinusTick",
+      "i": "b55dc33f-c758-5da1-8414-371d5ddde357",
+      "BT": false,
+      "RPI": false,
+      "seq": 870664917973
+    },
+    {
+      "T": 1797227608747,
+      "s": "BTCUSDT",
+      "S": "Sell",
+      "v": "0.001",
+      "p": "47308.70",
+      "L": "ZeroMinusTick",
+      "i": "8c44ee0b-75fe-56b4-81d3-680e855f46fc",
+      "BT": false,
+      "RPI": false,
+      "seq": 870664917973
+    },
+    {
+      "T": 1797227608747,
+      "s": "BTCUSDT",
+      "S": "Sell",
+      "v": "0.001",
+      "p": "47308.70",
+      "L": "ZeroMinusTick",
+      "i": "6df65406-b42c-5512-87d4-ff8c9fa5a373",
+      "BT": false,
+      "RPI": false,
+      "seq": 870664917973
+    }
+  ]
+}

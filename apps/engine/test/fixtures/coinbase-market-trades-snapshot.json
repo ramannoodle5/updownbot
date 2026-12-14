@@ -1,0 +1,37 @@
+{
+  "_source": "recorded 2026-12-14 from wss://advanced-trade-ws.coinbase.com (snapshot event, trimmed to 3 of 100 trades)",
+  "channel": "market_trades",
+  "timestamp": "2026-12-14T05:48:50.890586263Z",
+  "sequence_num": 0,
+  "events": [
+    {
+      "type": "snapshot",
+      "trades": [
+        {
+          "product_id": "BTC-USD",
+          "trade_id": "1185181917",
+          "price": "47335.07",
+          "size": "0.00200389",
+          "time": "2026-12-14T05:48:50.767115Z",
+          "side": "SELL"
+        },
+        {
+          "product_id": "BTC-USD",
+          "trade_id": "1185181916",
+          "price": "47335.06",
+          "size": "0.00000002",
+          "time": "2026-12-14T05:48:50.422498Z",
+          "side": "BUY"
+        },
+        {
+          "product_id": "BTC-USD",
+          "trade_id": "1185181915",
+          "price": "47335.06",
+          "size": "0.00000007",
+          "time": "2026-12-14T05:48:50.07763Z",
+          "side": "BUY"
+        }
+      ]
+    }
+  ]
+}
