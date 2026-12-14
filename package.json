@@ -9,7 +9,7 @@
   ],
   "scripts": {
     "test": "vitest run",
-    "typecheck": "tsc -p packages/core --noEmit && tsc -p apps/engine --noEmit"
+    "typecheck": "tsc -p packages/core --noEmit && tsc -p apps/engine --noEmit && tsc -p apps/web --noEmit"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

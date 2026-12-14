@@ -1,0 +1,97 @@
+@import "tailwindcss";
+
+/*
+ * DexUp theme. Values come from the plan's Global Constraints (spec §6.3).
+ * Tailwind utilities: bg-bg, bg-surface, bg-surface-2, border-border, bg-accent,
+ * text-accent-bright, text-down, text-text, text-muted, …
+ */
+@theme {
+  --color-bg: #0b0712;
+  --color-surface: #140c22;
+  --color-surface-2: #1d1230;
+  --color-border: #2a1c45;
+  --color-accent: #8b5cf6;
+  --color-accent-bright: #a78bfa;
+  --color-up: #8b5cf6;
+  --color-down: #f43f5e;
+  --color-text: #ede9fe;
+  --color-muted: #a194c7;
+
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+:root {
+  color-scheme: dark;
+}
+
+html {
+  background: var(--color-bg);
+}
+
+body {
+  background:
+    radial-gradient(1200px 600px at 70% -10%, rgb(139 92 246 / 0.14), transparent 60%),
+    radial-gradient(900px 500px at -10% 10%, rgb(139 92 246 / 0.06), transparent 60%),
+    var(--color-bg);
+  background-repeat: no-repeat;
+  color: var(--color-text);
+  font-family: var(--font-sans);
+}
+
+::selection {
+  background: rgb(139 92 246 / 0.45);
+  color: var(--color-text);
+}
+
+/* Prices and stats use Tailwind's built-in `tabular-nums` (font-variant-numeric: tabular-nums). */
+
+/* Subtle violet glow, reserved for key live elements (A+ badge, live callout card). */
+@utility glow {
+  box-shadow:
+    0 0 0 1px rgb(167 139 250 / 0.55),
+    0 0 18px rgb(139 92 246 / 0.45),
+    0 0 48px rgb(139 92 246 / 0.18);
+}
+
+@utility glow-soft {
+  box-shadow:
+    0 0 0 1px rgb(167 139 250 / 0.35),
+    0 10px 50px -12px rgb(139 92 246 / 0.45);
+}
+
+@utility text-gradient {
+  background-image: linear-gradient(100deg, #ede9fe 10%, #c4b5fd 45%, #a78bfa 80%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+@utility bg-grid {
+  background-image:
+    linear-gradient(rgb(42 28 69 / 0.55) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(42 28 69 / 0.55) 1px, transparent 1px);
+  background-size: 48px 48px;
+}
+
+@keyframes pulse-dot {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.8); }
+}
+
+@utility animate-pulse-dot {
+  animation: pulse-dot 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-accent-bright);
+  outline-offset: 2px;
+}
