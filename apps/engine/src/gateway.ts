@@ -22,6 +22,21 @@ export const CLOSE_SUBSCRIPTION_REQUIRED = 4402;
 /** Closed because the plan could not be read; the client may retry. */
 const CLOSE_PLAN_LOOKUP_FAILED = 1011;
 
+type ScanMessage = Extract<LiveMessage, { t: 'scan' }>;
+
+/**
+ * A scan as a Pro socket may see it. C/D reads are internal only, on the wire too: a read below B
+ * goes out as grade 'C' (a D is never named) without its win chance (`p`, `pUp`). While warming no
+ * win chance goes out either, even for an A+/A/B read (no call can be made from it). The lean,
+ * the agree count, the asks and the warm-up progress stay. Admins get the scan unchanged.
+ */
+export function proScan(msg: ScanMessage): ScanMessage {
+  const shown = msg.grade === 'A+' || msg.grade === 'A' || msg.grade === 'B';
+  if (shown && !msg.warming) return msg;
+  const { p: _p, pUp: _pUp, ...rest } = msg;
+  return shown ? rest : { ...rest, grade: 'C' };
+}
+
 /** Sent right before a 4402 close. bus.ts's Plan has no 'none', so the gateway adds this frame itself. */
 type NoPlanMessage = { t: 'plan'; plan: 'none' };
 type OutMessage = ServerMessage | NoPlanMessage;
@@ -286,7 +301,9 @@ export class Gateway {
       case 'health':
         return this.broadcast(msg, () => true);
       case 'scan':
-        return this.broadcast(msg, (s) => s.admin || (this.deps.publicMode && s.plan === 'pro'));
+        // Admins get the read as published; Pro gets proScan (no sub-B grade letter or win chance).
+        this.broadcast(msg, (s) => s.admin);
+        return this.broadcast(proScan(msg), (s) => !s.admin && this.deps.publicMode && s.plan === 'pro');
       case 'callout': {
         const info = { publishedSec: msg.call.publishedSec, public: msg.public };
         this.calls.set(msg.call.id, info);

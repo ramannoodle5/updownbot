@@ -2,8 +2,8 @@ import type { Bar, PublishedCall } from '@dexup/core';
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type JWTVerifyGetKey } from 'jose';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
-import { Bus, type ActiveCall, type Plan, type ResultSummary, type ServerMessage } from '../src/bus.ts';
-import { AUTH_TIMEOUT_MS, CLOSE_SUBSCRIPTION_REQUIRED, Gateway, MAX_PAYLOAD_BYTES, RECHECK_MS, supabaseJwksUrl } from '../src/gateway.ts';
+import { Bus, type ActiveCall, type LiveMessage, type Plan, type ResultSummary, type ServerMessage } from '../src/bus.ts';
+import { AUTH_TIMEOUT_MS, CLOSE_SUBSCRIPTION_REQUIRED, Gateway, MAX_PAYLOAD_BYTES, RECHECK_MS, proScan, supabaseJwksUrl } from '../src/gateway.ts';
 
 const SECRET = 'test-secret-at-least-32-bytes-long!!';
 const NOW = 1_800_000_000;
@@ -308,6 +308,48 @@ describe('Gateway (paid only: no free tier, no delayed feed)', () => {
       { t: 'scan', kind: '15m', agree: 18, total: 31, direction: 'DOWN', grade: 'B', askUp: 0.41, askDown: 0.6 },
       { t: 'scan', kind: '5m', agree: 12, total: 31, direction: 'UP', grade: 'C', askUp: null, askDown: null },
     ]);
+  });
+
+  it('Pro never receives the win chance or the C/D letter of a read below B (or any win chance while warming); admin gets everything', async () => {
+    const s = setup();
+    const admin = await s.connect(await token(ADMIN));
+    const pro = await s.connect(await token(PRO));
+    const base = { t: 'scan', kind: '5m', agree: 12, total: 31, direction: 'UP', askUp: 0.55, askDown: 0.47 } as const;
+    const scans: LiveMessage[] = [
+      { ...base, grade: 'A', p: 0.67, pUp: 0.67 },
+      { ...base, grade: 'B', p: 0.6, pUp: 0.6 },
+      { ...base, grade: 'C', p: 0.55, pUp: 0.55 },
+      { ...base, grade: 'D', p: 0.51, pUp: 0.51 },
+      { ...base, grade: 'A+', p: 0.81, pUp: 0.81, warming: true, warmup: { bars1s: 120, need1s: 600, bars1m: 3, need1m: 60 } },
+      { ...base, grade: 'D', p: 0.51, pUp: 0.51, warming: true, warmup: { bars1s: 120, need1s: 600, bars1m: 3, need1m: 60 } },
+    ];
+    for (const m of scans) s.bus.publish(m);
+    await s.settle(admin, pro);
+    expect(admin.of('scan')).toEqual(scans);
+    const warmup = { bars1s: 120, need1s: 600, bars1m: 3, need1m: 60 };
+    expect(pro.of('scan')).toEqual([
+      { ...base, grade: 'A', p: 0.67, pUp: 0.67 },
+      { ...base, grade: 'B', p: 0.6, pUp: 0.6 },
+      { ...base, grade: 'C' },
+      { ...base, grade: 'C' },
+      { ...base, grade: 'A+', warming: true, warmup },
+      { ...base, grade: 'C', warming: true, warmup },
+    ]);
+    // Checked on the raw frames too: no sub-B p, pUp or D reaches the Pro socket at all.
+    for (const m of pro.of('scan')) {
+      if (m.t !== 'scan') continue;
+      expect(m.grade).not.toBe('D');
+      if (m.grade === 'C' || m.warming) expect(Object.keys(m)).not.toEqual(expect.arrayContaining(['p']));
+    }
+  });
+
+  it('proScan leaves A+/A/B reads untouched and never mutates the bus message', () => {
+    const m = { t: 'scan', kind: '15m', agree: 9, total: 31, direction: 'DOWN', grade: 'D', askUp: null, askDown: null, p: 0.5, pUp: 0.5 } as const;
+    const copy = { ...m };
+    expect(proScan(m)).toEqual({ t: 'scan', kind: '15m', agree: 9, total: 31, direction: 'DOWN', grade: 'C', askUp: null, askDown: null });
+    expect(m).toEqual(copy);
+    const b = { ...m, grade: 'B' as const, p: 0.6, pUp: 0.4 };
+    expect(proScan(b)).toBe(b);
   });
 
   it('paper mode: scan goes to admins only', async () => {

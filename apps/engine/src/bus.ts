@@ -3,9 +3,10 @@ import type { Bar, Direction, Grade, MarketKind, MarketWindow, PublishedCall } f
 import type { CalloutRow } from './db/repo.ts';
 
 /**
- * Live messages for the website (the gateway relays them). `scan` deliberately carries no
- * probability or edge: only the indicator tally, the grade and the current Polymarket best asks
- * (null when unreadable), so a Pro panel can show the live "Polymarket now" check.
+ * Live messages for the website (the gateway relays them). `scan` is the runner's current read for
+ * a market (the "why no call" panel): the indicator tally, the grade, the win chance (`p`, `pUp`),
+ * the warm-up state and the current Polymarket best asks (null when unreadable). It never carries
+ * an edge. The bus carries the full read; the gateway trims it for Pro (see the scan fields).
  */
 export type LiveMessage =
   | { t: 'bar'; kind: '1s'; bar: Bar }
@@ -14,19 +15,20 @@ export type LiveMessage =
       t: 'scan'; kind: MarketKind; agree: number; total: number; direction: Direction; grade: Grade;
       askUp: number | null; askDown: number | null;
       /**
-       * Calibrated win chance in the leaning direction, and P(UP), for the "why no call" panel. Pro
-       * and admin sockets only: the gateway sends scans to no one else. The runner always sets both;
-       * optional for older engines.
+       * Calibrated win chance in the leaning direction, and P(UP). The runner always sets both
+       * (optional for older engines). Scans go to admin sockets, and to Pro sockets in public mode
+       * only. For Pro the gateway (proScan) drops `p` and `pUp` unless `grade` is A+/A/B and the
+       * scan is not `warming`, and sends a C or D `grade` as 'C'. Admins get everything.
        */
       p?: number; pUp?: number;
       /** The context is not yet like training (warm-up gate): no call can be published. */
       warming?: boolean;
-      /** Warm-up progress while `warming`: collected vs needed traded 1s bars and model 1m bars. */
-      warmup?: { bars1s: number; need1s: number; bars1m: number; need1m: number };
       /**
-       * Admin sockets only: the gateway strips `p`, `pUp` and a C/D `grade` (sent as 'C') for Pro.
-       * `grade` stays for Pro only when it is A+/A/B.
+       * Warm-up progress, set only while `warming`: bars1s/need1s reaches 600/600 exactly when the
+       * 1s conditions hold (≥ 900 bars, ≥ 600 of the newest 900 traded), bars1m/need1m counts the
+       * model's 1m bars with a taker split (60 needed). Sent to Pro too.
        */
+      warmup?: { bars1s: number; need1s: number; bars1m: number; need1m: number };
     }
   /** `public` is false in paper mode (PUBLIC_MODE != 'true'): admins only. */
   | { t: 'callout'; call: PublishedCall; public: boolean }
@@ -75,6 +77,7 @@ export interface ResultSummary {
   public: boolean;
 }
 
+/** 'free' means "no active subscription" (there is no free tier; such sockets are refused with 4402). */
 export type Plan = 'free' | 'pro';
 
 /** A settled callout row as a ResultSummary (outcome must be set). */
