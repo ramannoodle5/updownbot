@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { MarketWindow, PublishedCall } from '@dexup/core';
+import { gradeRules, worthIt, type MarketWindow, type PublishedCall } from '@dexup/core';
 import { cleanup, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ResultSummary } from '../../engine/src/bus.ts';
@@ -173,9 +173,13 @@ describe('ScanningPanel: no call never looks like a call', () => {
     const { rerender } = render(
       <ScanningPanel paper={false} window={w5} nowSec={w5.start + 60} scan={{ t: 'scan', kind: '5m', agree: 14, total: 31, direction: 'UP', grade: 'C', askUp: 0.5, askDown: 0.5 }} />,
     );
-    expect(screen.getByTestId('no-call-reason').textContent).toBe('Not strong enough yet: needs 58% and 18/31 for a B');
+    const b5 = gradeRules('5m').B; // per-market cutoffs (5m and 15m differ)
+    expect(screen.getByTestId('no-call-reason').textContent).toBe(
+      `Not strong enough yet: needs ${Math.round(b5.minP * 100)}% and ${Math.ceil(b5.minAgree * 31 - 1e-9)}/31 for a B`,
+    );
     rerender(<ScanningPanel paper={false} window={w5} nowSec={w5.start + 60} scan={{ t: 'scan', kind: '5m', agree: 22, total: 31, direction: 'UP', grade: 'B', askUp: 0.62, askDown: 0.4, p: 0.62 }} />);
-    expect(screen.getByTestId('no-call-reason').textContent).toBe('Price too high: Polymarket is at 62¢, worth it only up to 56¢');
+    const worth = Math.floor(worthIt(0.62, 0.62, undefined, '5m').maxPrice * 100 + 1e-9);
+    expect(screen.getByTestId('no-call-reason').textContent).toBe(`Price too high: Polymarket is at 62¢, worth it only up to ${worth}¢`);
   });
 
   it('Pro: the warm-up countdown from the engine', () => {
