@@ -1,0 +1,37 @@
+import Link from 'next/link';
+import type { PublicCall } from '../lib/queries/public';
+import { cn } from '../lib/cn';
+import { marketLabel } from '../lib/format';
+
+/** A row of the latest settled calls as small chips linking to each call. */
+export function RecentCalls({ calls }: { calls: PublicCall[] }) {
+  if (!calls.length) {
+    return <p className="text-sm text-muted">Settled calls will appear here, wins and losses alike.</p>;
+  }
+  return (
+    <ul className="flex flex-wrap gap-2">
+      {calls.map((c) => {
+        const win = c.outcome === 'WIN';
+        const loss = c.outcome === 'LOSS';
+        return (
+          <li key={c.id}>
+            <Link
+              href={`/results/${c.id}`}
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium tabular-nums transition-colors',
+                win && 'border-accent/40 bg-accent/10 text-accent-bright hover:bg-accent/20',
+                loss && 'border-down/40 bg-down/10 text-down hover:bg-down/20',
+                !win && !loss && 'border-border bg-surface-2 text-muted',
+              )}
+              title={`${marketLabel(c.kind)} ${c.direction} ${c.grade}: ${c.outcome}`}
+            >
+              <span aria-hidden="true">{c.direction === 'UP' ? '▲' : '▼'}</span>
+              {c.grade}
+              <span>{win ? '✓ won' : loss ? '✗ lost' : 'void'}</span>
+            </Link>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
