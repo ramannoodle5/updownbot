@@ -8,27 +8,34 @@ export interface MarketWindow {
   slug: string;
 }
 
-export type Venue = 'binance' | 'coinbase' | 'bybit' | 'deriv';
+export type Venue = 'binance-fut' | 'binance-spot' | 'coinbase' | 'bybit';
 
 export interface Trade {
   venue: Venue;
-  tradeId: string;
+  id: string;
   /** ms epoch */
-  ts: number;
+  tsMs: number;
   price: number;
-  /** base-asset quantity */
-  qty: number;
+  /** base-asset (BTC) size */
+  size: number;
+  /** taker side */
   side: 'buy' | 'sell';
 }
 
 export interface Bar {
-  /** bar open time, unix seconds */
+  /** bar start, unix seconds */
   t: number;
   o: number;
   h: number;
   l: number;
   c: number;
-  v: number;
+  buyVol: number;
+  sellVol: number;
+  trades: number;
+  bigBuyVol: number;
+  bigSellVol: number;
+  /** buy size minus sell size per venue */
+  venueDelta: Record<Venue, number>;
 }
 
 /** Placeholder; fleshed out in Task 8 (scalp shadow). */
