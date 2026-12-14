@@ -20,6 +20,11 @@ export const MAX_BARS = 18_000;
 export const KILL_SWITCH_EVERY_SEC = 5;
 /** Feed health and the heartbeat are written to engine_state this often. */
 export const STATE_EVERY_SEC = 5;
+/**
+ * A database read the tick awaits (kill switch, resume at rollover, insertCallout) gives up after
+ * this long, so a hung database can't freeze the loop (the server also cancels statements at 5 s).
+ */
+export const DB_TIMEOUT_MS = 3000;
 const KINDS: readonly MarketKind[] = ['5m', '15m'];
 
 export type HiddenRow = Parameters<typeof insertHidden>[1];
@@ -96,6 +101,8 @@ export interface RunnerDeps {
   primaryVenues?: readonly Venue[];
   log?: (msg: string) => void;
   hooks?: RunnerHooks;
+  /** Default DB_TIMEOUT_MS. */
+  dbTimeoutMs?: number;
 }
 
 /** Late trades are measured over this many ticks (seconds). */
@@ -131,6 +138,16 @@ interface Slot {
 }
 
 const errMsg = (err: unknown): string => (err as Error)?.message ?? String(err);
+
+/** Rejects with "timed out after N ms" unless `p` settles first. The timer never keeps the process up. */
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`timed out after ${ms} ms`)), ms);
+    timer.unref?.();
+  });
+  return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
+}
 
 const toRow = (b: Bar): BarRow => ({ t: b.t, o: b.o, h: b.h, l: b.l, c: b.c, buyVol: b.buyVol, sellVol: b.sellVol });
 
@@ -172,6 +189,9 @@ export class Runner {
   private readonly nowMs: () => number;
   private readonly log: (msg: string) => void;
   private readonly hooks: RunnerHooks;
+  private readonly dbTimeoutMs: number;
+  /** Local epoch ms at which the last tick finished (null before the first). /healthz reads it. */
+  private lastTickDoneMs: number | null = null;
 
   /** Calls of recently ended windows still waiting for their result, per kind (for snapshots). */
   private readonly ended: Record<MarketKind, ActiveCall[]> = { '5m': [], '15m': [] };
@@ -218,6 +238,7 @@ export class Runner {
     this.primaryVenues = deps.primaryVenues ?? ['binance-fut', 'coinbase'];
     this.log = deps.log ?? ((m) => console.log(`[runner] ${m}`));
     this.hooks = deps.hooks ?? {};
+    this.dbTimeoutMs = deps.dbTimeoutMs ?? DB_TIMEOUT_MS;
     deps.hub.on('trade', this.onTrade);
     deps.hub.on('book', this.onBook);
     deps.hub.on('deriv', this.onDeriv);
@@ -299,7 +320,19 @@ export class Runner {
       this.hook('onTick', () => this.hooks.onTick?.(nowSec));
     } catch (err) {
       this.log(`tick ${nowSec}: ${errMsg(err)}`);
+    } finally {
+      this.lastTickDoneMs = this.nowMs();
     }
+  }
+
+  /** Local epoch ms at which the last tick finished, or null before the first (for /healthz). */
+  get lastTickMs(): number | null {
+    return this.lastTickDoneMs;
+  }
+
+  /** A repo read or write the tick awaits, bounded by dbTimeoutMs. */
+  private db<T>(fn: () => Promise<T>): Promise<T> {
+    return withTimeout(fn(), this.dbTimeoutMs);
   }
 
   /**
@@ -431,7 +464,7 @@ export class Runner {
     if (this.killReadSec !== null && nowSec - this.killReadSec < KILL_SWITCH_EVERY_SEC) return;
     this.killReadSec = nowSec;
     try {
-      const on = await this.deps.repo.getKillSwitch();
+      const on = await this.db(() => this.deps.repo.getKillSwitch());
       if (on !== this.killSwitch) this.log(`kill switch ${on ? 'ON: no callouts' : 'off'}`);
       // (initially on: fails closed until this first successful read)
       this.killSwitch = on;
@@ -534,7 +567,7 @@ export class Runner {
     const w = slot.state.window;
     let row: CalloutRow | null;
     try {
-      row = await this.deps.repo.calloutById(w.slug);
+      row = await this.db(() => this.deps.repo.calloutById(w.slug));
     } catch (err) {
       this.log(`db calloutById ${w.slug} failed: ${errMsg(err)}`);
       return;
@@ -542,7 +575,7 @@ export class Runner {
     if (!row) return;
     let sent: SentEvent[] = [];
     try {
-      sent = (await this.deps.repo.calloutEvents(row.id))
+      sent = (await this.db(() => this.deps.repo.calloutEvents(row.id)))
         .map((e) => ({ type: e.type, value: e.value, ts: Math.floor(e.at.getTime() / 1000) }));
     } catch (err) {
       this.log(`db calloutEvents ${row.id} failed (may repeat an alert): ${errMsg(err)}`);
@@ -621,10 +654,13 @@ export class Runner {
     }
   }
 
-  /** Persist first: a call that is not on record is never shown. */
+  /**
+   * Persist first: a call that is not on record is never shown. A timed-out insert counts as failed
+   * (it may still land later: then the row is on record but was never shown, which is the safe side).
+   */
   private async publishCallout(call: PublishedCall, slot: Slot): Promise<void> {
     try {
-      await this.deps.repo.insertCallout(call, this.publicMode);
+      await this.db(() => this.deps.repo.insertCallout(call, this.publicMode));
     } catch (err) {
       this.log(`callout ${call.id} NOT published, db insertCallout failed: ${errMsg(err)}`);
       return;

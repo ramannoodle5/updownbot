@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Health, parsePrimaryVenues } from '../src/feeds/health.ts';
+import { engineHealthy, Health, MAX_TICK_AGE_MS, parsePrimaryVenues } from '../src/feeds/health.ts';
 
 const primaries = parsePrimaryVenues({});
 
@@ -63,5 +63,15 @@ describe('parsePrimaryVenues', () => {
 
   it('rejects unknown venue names', () => {
     expect(() => parsePrimaryVenues({ PRIMARY_VENUES: 'binance-fut,kraken' })).toThrow(/kraken/);
+  });
+});
+
+describe('engineHealthy (/healthz)', () => {
+  it('needs healthy feeds and a tick that finished within MAX_TICK_AGE_MS', () => {
+    expect(MAX_TICK_AGE_MS).toBe(5000);
+    expect(engineHealthy({ feedsHealthy: true, lastTickMs: 10_000, nowMs: 15_000 })).toBe(true);
+    expect(engineHealthy({ feedsHealthy: true, lastTickMs: 10_000, nowMs: 15_001 })).toBe(false);
+    expect(engineHealthy({ feedsHealthy: false, lastTickMs: 10_000, nowMs: 10_500 })).toBe(false);
+    expect(engineHealthy({ feedsHealthy: true, lastTickMs: null, nowMs: 10_000 })).toBe(false);
   });
 });

@@ -5,7 +5,7 @@ import { createBackfill, dbBackfillStore, recentBars1m, startBackfill } from './
 import { Bus } from './bus.ts';
 import { createDb, type Db } from './db/client.ts';
 import * as repo from './db/repo.ts';
-import { Health, parsePrimaryVenues } from './feeds/health.ts';
+import { engineHealthy, Health, parsePrimaryVenues } from './feeds/health.ts';
 import { FeedHub } from './feeds/hub.ts';
 import { Gateway, toResultSummary } from './gateway.ts';
 import { githubClient, startHashPublisher } from './hashPublisher.ts';
@@ -178,9 +178,13 @@ async function main(): Promise<void> {
   const port = Number(process.env.HEALTH_PORT ?? 8081);
   const server = createServer((req, res) => {
     if (req.method === 'GET' && req.url?.split('?')[0] === '/healthz') {
-      const healthy = health.healthy(Date.now());
+      const nowMs = Date.now();
+      const feeds = health.healthy(nowMs);
+      const lastTickMs = runner.lastTickMs;
+      // A hung loop (e.g. a stuck DB call) reports unhealthy, not just stale feeds.
+      const healthy = engineHealthy({ feedsHealthy: feeds, lastTickMs, nowMs });
       res.writeHead(healthy ? 200 : 503, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ healthy }));
+      res.end(JSON.stringify({ healthy, feeds, tickAgeMs: lastTickMs === null ? null : nowMs - lastTickMs }));
       return;
     }
     res.writeHead(404).end();

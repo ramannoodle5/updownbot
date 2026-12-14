@@ -56,3 +56,11 @@ export class Health {
     return out;
   }
 }
+
+/** /healthz fails when the last finished tick is older than this (a hung loop, e.g. a stuck DB call). */
+export const MAX_TICK_AGE_MS = 5000;
+
+/** /healthz: every primary feed fresh, and the engine loop finished a tick within MAX_TICK_AGE_MS. */
+export function engineHealthy(o: { feedsHealthy: boolean; lastTickMs: number | null; nowMs: number }): boolean {
+  return o.feedsHealthy && o.lastTickMs !== null && o.nowMs - o.lastTickMs <= MAX_TICK_AGE_MS;
+}

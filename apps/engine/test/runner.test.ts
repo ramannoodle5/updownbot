@@ -61,6 +61,8 @@ interface RepoOpts {
   failAll?: boolean;
   /** Only these functions fail. */
   fail?: string[];
+  /** These functions never settle (a hung database). */
+  hang?: string[];
   /** Row returned by calloutById (a call already on record for that slug). */
   existing?: CalloutRow | null;
   existingEvents?: { type: 'WARNING' | 'LOCK_IN'; value: number; at: Date }[];
@@ -71,6 +73,7 @@ function fakeRepo(opts: RepoOpts = {}) {
   const rec = <T>(fn: string, ret: T | ((...a: unknown[]) => T)) => async (...args: unknown[]): Promise<T> => {
     calls.push({ fn, args });
     if (opts.failAll || opts.fail?.includes(fn)) throw new Error('db down');
+    if (opts.hang?.includes(fn)) return new Promise<T>(() => {});
     return typeof ret === 'function' ? (ret as (...a: unknown[]) => T)(...args) : ret;
   };
   const repo: RunnerRepo = {
@@ -117,6 +120,7 @@ function setup(opts: {
   model?: (kind: MarketKind) => ModelSpec;
   clock?: ExchangeClock;
   nowMs?: () => number;
+  dbTimeoutMs?: number;
 } = {}) {
   const hub = new EventEmitter<FeedHubEvents>();
   const bus = new Bus();
@@ -150,6 +154,7 @@ function setup(opts: {
     // Trades arrive in the second they happened (no clock offset) and ticks land on the second.
     clock: opts.clock ?? new ExchangeClock({ graceMs: 0 }),
     log: (m) => void logs.push(m),
+    dbTimeoutMs: opts.dbTimeoutMs,
     hooks: {
       onCallout: (call, ctx) => void onCallout.push([call, ctx.tokenId]),
       onEntryFill: (id, price) => void entryFills.push([id, price]),
@@ -408,6 +413,41 @@ describe('Runner', () => {
     expect(ok.callouts()[0]!.publishedSec).toBeGreaterThanOrEqual(OPEN + 10); // third read is at OPEN + 10
     r.runner.stop();
     ok.runner.stop();
+  });
+
+  describe('a hung database never freezes the loop (DB reads the tick awaits time out)', () => {
+    it('kill switch read: the tick finishes, the switch stays on (fails closed)', async () => {
+      const r = setup({ dbTimeoutMs: 20, repo: { hang: ['getKillSwitch'] } });
+      await r.play(strongUptrend(), OPEN, OPEN + 12);
+      expect(r.msgs.filter((m) => m.t === 'scan')).toHaveLength(13 * 2);
+      expect(r.callouts()).toEqual([]);
+      expect(r.logs.some((l) => /getKillSwitch failed \(keeping on\).*timed out after 20 ms/.test(l))).toBe(true);
+      expect(r.runner.lastTickMs).toBe((OPEN + 12) * 1000);
+      r.runner.stop();
+    });
+
+    it('resume reads at rollover: the window starts fresh and the tick goes on', async () => {
+      for (const hang of [['calloutById'], ['calloutEvents']]) {
+        const slug = `btc-updown-5m-${OPEN}`;
+        const existing = calloutRow({ id: slug, slug, kind: '5m', windowStart: OPEN, windowEnd: OPEN + 300 });
+        const r = setup({ dbTimeoutMs: 20, repo: { hang, existing } });
+        await r.play(flat(1200), OPEN, OPEN + 2);
+        expect(r.msgs.filter((m) => m.t === 'scan').length).toBeGreaterThan(0);
+        expect(r.logs.some((l) => new RegExp(`${hang[0]} .*timed out after 20 ms`).test(l))).toBe(true);
+        r.runner.stop();
+      }
+    });
+
+    it('insertCallout: a call that timed out is never shown (saved before shown)', async () => {
+      const r = setup({ dbTimeoutMs: 20, bid: 0.95, repo: { hang: ['insertCallout'] } });
+      await r.play(strongUptrend(), OPEN, OPEN + 240);
+      expect(r.db.of('insertCallout').length).toBeGreaterThan(0);
+      expect(r.callouts()).toEqual([]);
+      expect(r.msgs.filter((m) => m.t === 'event')).toEqual([]);
+      expect(r.onCallout).toEqual([]);
+      expect(r.logs.some((l) => /NOT published, db insertCallout failed: timed out after 20 ms/.test(l))).toBe(true);
+      r.runner.stop();
+    });
   });
 
   it('a call that failed to persist never emits WARNING/LOCK_IN', async () => {
