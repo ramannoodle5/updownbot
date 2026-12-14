@@ -49,8 +49,8 @@ describe('whyNoCall', () => {
       .toBe('Too late for this window: calls stop 1:00 before close. The next window starts soon.');
   });
 
-  it('carries the read for the panel: lean, win chance, grade, agreement', () => {
-    expect(whyNoCall(scan({ direction: 'DOWN', p: 0.554, grade: 'C', agree: 14 }), { nowSec: mid, window: W })).toMatchObject({
+  it('carries the read for the panel (admin view): lean, win chance, grade, agreement', () => {
+    expect(whyNoCall(scan({ direction: 'DOWN', p: 0.554, grade: 'C', agree: 14 }), { nowSec: mid, window: W }, { admin: true })).toMatchObject({
       lean: 'DOWN', winChance: 55, grade: 'C', agree: 14, total: 31,
     });
     expect(whyNoCall(scan(), { nowSec: mid, window: W }).winChance).toBeNull();
@@ -62,5 +62,40 @@ describe('callWindowRule', () => {
     expect(config.earliestSec).toBe(5);
     expect(callWindowRule('5m')).toBe('Calls can come from 0:05 until 1:00 before close');
     expect(callWindowRule('15m')).toBe('Calls can come from 0:05 until 3:00 before close');
+  });
+});
+
+describe('whyNoCall: what Pro sees vs admin (C/D are internal only)', () => {
+  const at = { nowSec: mid, window: W };
+  it('Pro: a C/D read shows "below B" and no win chance; lean, agreement and the reason stay', () => {
+    for (const grade of ['C', 'D'] as const) {
+      const r = whyNoCall(scan({ grade, p: 0.554, direction: 'DOWN', agree: 14 }), at, { admin: false });
+      expect(r).toMatchObject({ lean: 'DOWN', grade: 'below B', winChance: null, agree: 14, total: 31 });
+      expect(r.reason).toBe('Not strong enough yet: needs 58% and 18/31 indicators for a B');
+    }
+  });
+
+  it('Pro is the default viewer', () => {
+    expect(whyNoCall(scan({ grade: 'C', p: 0.55 }), at)).toMatchObject({ grade: 'below B', winChance: null });
+  });
+
+  it('Pro: no win chance at all while warming, even for a B+ read', () => {
+    const r = whyNoCall(scan({ grade: 'A', p: 0.66, warming: true }), at, { admin: false });
+    expect(r.winChance).toBeNull();
+    expect(r.grade).toBe('A');
+  });
+
+  it('Pro: a B+ read keeps its grade and win chance; the price line names cents, never p', () => {
+    const r = whyNoCall(scan({ grade: 'B', p: 0.62, direction: 'DOWN', askDown: 0.62, askUp: 0.4 }), at, { admin: false });
+    expect(r).toMatchObject({ grade: 'B', winChance: 62 });
+    expect(r.reason).toBe("Good read, but Polymarket's price (62¢) is above what it's worth (56¢)");
+    expect(r.reason).not.toMatch(/%/);
+  });
+
+  it('admin sees everything: the C/D letter, p, p while warming, and p on the price line', () => {
+    expect(whyNoCall(scan({ grade: 'D', p: 0.51 }), at, { admin: true })).toMatchObject({ grade: 'D', winChance: 51 });
+    expect(whyNoCall(scan({ grade: 'C', p: 0.55, warming: true }), at, { admin: true })).toMatchObject({ grade: 'C', winChance: 55 });
+    const r = whyNoCall(scan({ grade: 'B', p: 0.62, direction: 'DOWN', askDown: 0.62, askUp: 0.4 }), at, { admin: true });
+    expect(r.reason).toBe("Good read, but Polymarket's price (62¢) is above what it's worth (56¢ at a 62% win chance)");
   });
 });

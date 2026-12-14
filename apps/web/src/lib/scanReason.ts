@@ -19,9 +19,13 @@ export interface ScanRead {
 
 export interface NoCallRead {
   lean: Direction | null;
-  /** Win chance in whole percent, or null when the scan does not carry it. */
+  /**
+   * Win chance in whole percent, or null when the scan does not carry it. For Pro it is also null
+   * for a read below B and for any read while warming: only admins see those numbers.
+   */
   winChance: number | null;
-  grade: Grade | null;
+  /** The grade letter; for Pro a C/D read reads "below B" (C and D are internal only). */
+  grade: Grade | 'below B' | null;
   agree: number;
   total: number;
   /** One plain line on why there is no call yet. */
@@ -40,13 +44,27 @@ export function callWindowRule(kind: MarketKind): string {
   return `Calls can come from ${mss(config.earliestSec)} until ${mss(config.cutoffSec[kind])} before close`;
 }
 
-/** Why the bot has not posted a call yet, in words a non-trader can follow. */
-export function whyNoCall(scan: ScanRead | null, at: { nowSec: number; window: MarketWindow | null }): NoCallRead {
+/** Who reads the panel: admins (ADMIN_USER_IDS or the dev LOCAL_USER) see the internal C/D grades and p. */
+export interface ScanViewer {
+  admin: boolean;
+}
+
+/**
+ * Why the bot has not posted a call yet, in words a non-trader can follow. The viewer defaults to
+ * Pro: C/D grades and the win chance of a read below B (or of any read while warming) stay hidden.
+ */
+export function whyNoCall(
+  scan: ScanRead | null,
+  at: { nowSec: number; window: MarketWindow | null },
+  viewer: ScanViewer = { admin: false },
+): NoCallRead {
   const total = scan?.total ?? 31;
+  const belowB = !!scan && !SHOWN.includes(scan.grade);
+  const pHidden = !viewer.admin && (belowB || !!scan?.warming);
   const base = {
     lean: scan?.direction ?? null,
-    winChance: typeof scan?.p === 'number' ? Math.round(scan.p * 100) : null,
-    grade: scan?.grade ?? null,
+    winChance: typeof scan?.p === 'number' && !pHidden ? Math.round(scan.p * 100) : null,
+    grade: scan ? (belowB && !viewer.admin ? 'below B' as const : scan.grade) : null,
     agree: scan?.agree ?? 0,
     total,
   };
@@ -62,7 +80,7 @@ export function whyNoCall(scan: ScanRead | null, at: { nowSec: number; window: M
     }
   }
 
-  if (!SHOWN.includes(scan.grade)) {
+  if (belowB) {
     const b = config.grades.B;
     const need = Math.ceil(b.minAgree * total - 1e-9);
     return done(`Not strong enough yet: needs ${Math.round(b.minP * 100)}% and ${need}/${total} indicators for a B`);
@@ -73,7 +91,9 @@ export function whyNoCall(scan: ScanRead | null, at: { nowSec: number; window: M
   if (typeof scan.p !== 'number') return done("Good read: checking whether Polymarket's price is worth paying");
   const wi = worthIt(scan.p, ask);
   if (!wi.pass) {
-    return done(`Good read, but Polymarket's price (${Math.round(ask * 100)}¢) is above what it's worth (${centsFloor(wi.maxPrice)})`);
+    // Pro: the price and what it is worth, in cents. Admin: also the p behind it.
+    const pNote = viewer.admin ? ` at a ${Math.round(scan.p * 100)}% win chance` : '';
+    return done(`Good read, but Polymarket's price (${Math.round(ask * 100)}¢) is above what it's worth (${centsFloor(wi.maxPrice)}${pNote})`);
   }
   return done('Good read at a good price: a call can post any second');
 }

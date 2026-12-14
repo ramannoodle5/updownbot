@@ -190,7 +190,7 @@ export function Dashboard({ initialKind, liveUrl, isAdmin, paper, local, today }
           ) : mode === 'call' && active ? (
             <CalloutPanel active={active} events={live.events} ask={askFor(live.scan, active.call.direction, nowMs)} />
           ) : (
-            <ScanningPanel paper={mode === 'paper'} scan={live.scan} window={live.window} nowSec={nowMs ? nowMs / 1000 : undefined} />
+            <ScanningPanel paper={mode === 'paper'} admin={isAdmin} scan={live.scan} window={live.window} nowSec={nowMs ? nowMs / 1000 : undefined} />
           )}
           <Card className="space-y-4 p-5">
             <TodayStats rows={todayRows} />

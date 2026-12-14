@@ -86,10 +86,11 @@ describe('ScanningPanel', () => {
     expect(screen.getByText(/leaning DOWN/)).toBeTruthy();
   });
 
-  it('explains why there is no call: lean, win chance, grade, agreement, the reason and the window rule', () => {
+  it('explains why there is no call (admin): lean, win chance, grade, agreement, the reason and the window rule', () => {
     render(
       <ScanningPanel
         paper={false}
+        admin
         window={w5}
         nowSec={w5.start + 60}
         scan={{ t: 'scan', kind: '5m', agree: 14, total: 31, direction: 'UP', grade: 'C', askUp: 0.5, askDown: 0.5, p: 0.55 } as never}
@@ -101,6 +102,23 @@ describe('ScanningPanel', () => {
     expect(within(why).getByText('C')).toBeTruthy();
     expect(screen.getByText('Not strong enough yet: needs 58% and 18/31 indicators for a B')).toBeTruthy();
     expect(screen.getByText('Calls can come from 0:05 until 1:00 before close')).toBeTruthy();
+  });
+
+  it('Pro never sees a C/D letter or the win chance of a read below B', () => {
+    render(
+      <ScanningPanel
+        paper={false}
+        window={w5}
+        nowSec={w5.start + 60}
+        scan={{ t: 'scan', kind: '5m', agree: 14, total: 31, direction: 'UP', grade: 'C', askUp: 0.5, askDown: 0.5, p: 0.55 } as never}
+      />,
+    );
+    const why = screen.getByTestId('why-no-call');
+    expect(within(why).getByText('below B')).toBeTruthy();
+    expect(within(why).queryByText('C')).toBeNull();
+    expect(within(why).queryByText('55%')).toBeNull();
+    expect(within(why).getByText('—')).toBeTruthy();
+    expect(screen.getByText('Not strong enough yet: needs 58% and 18/31 indicators for a B')).toBeTruthy();
   });
 
   it('without a win chance in the scan it shows a dash, not a made-up number', () => {

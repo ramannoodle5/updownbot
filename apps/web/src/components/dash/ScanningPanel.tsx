@@ -58,18 +58,21 @@ export function EndedPanel({ reason }: { reason: EndedReason }) {
 /**
  * No active call. Pro: "Scanning…" with a live agreement meter and a plain line on why there is no
  * call yet (too weak, price too high, warming up, outside the callable part of the window).
+ * C/D grades and their win chance are internal: Pro sees "below B" and "—"; `admin` sees everything.
  */
-export function ScanningPanel({ paper, scan, window, nowSec }: {
+export function ScanningPanel({ paper, scan, window, nowSec, admin = false }: {
   paper: boolean;
   scan: ScanMessage | null;
   window?: MarketWindow | null;
   nowSec?: number;
+  /** ADMIN_USER_IDS or the dev LOCAL_USER: shows the C/D letter and p. */
+  admin?: boolean;
 }) {
   const read = whyNoCall(scan as ScanRead | null, {
     // No clock yet (first render): skip the timing check rather than read Date.now() during render.
     nowSec: nowSec ?? 0,
     window: nowSec === undefined ? null : window ?? null,
-  });
+  }, { admin });
   if (paper) {
     return (
       <Card className="p-5 sm:p-6" data-testid="paper-panel">
