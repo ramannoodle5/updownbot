@@ -1,0 +1,113 @@
+import type { PublishedCall } from '@dexup/core';
+import { and, asc, eq, gte, isNull, lt, lte, sql } from 'drizzle-orm';
+import type { Db } from './client.ts';
+import {
+  bars1m, bars1s, calloutEvents, callouts, dailyHashes, engineState, hiddenSignals, profiles, scalpResults,
+} from './schema.ts';
+
+export type CalloutRow = typeof callouts.$inferSelect;
+export type BarRow = typeof bars1s.$inferInsert;
+
+export async function insertCallout(db: Db, call: PublishedCall, isPublic: boolean): Promise<void> {
+  await db.insert(callouts).values({
+    id: call.id,
+    kind: call.window.kind,
+    slug: call.window.slug,
+    windowStart: call.window.start,
+    windowEnd: call.window.end,
+    publishedAt: sql`to_timestamp(${call.publishedSec})` as unknown as Date,
+    direction: call.direction,
+    grade: call.grade,
+    p: call.p,
+    agree: call.agree,
+    reasons: call.reasons,
+    askAtPublish: call.askAtPublish,
+    maxPrice: call.maxPrice,
+    edge: call.edge,
+    priceToBeat: call.priceToBeat,
+    modelVersion: call.modelVersion,
+    votes: call.votes,
+    public: isPublic,
+  });
+}
+
+export async function setEntryFill(db: Db, id: string, price: number, at: Date): Promise<boolean> {
+  const r = await db.update(callouts).set({ entryFill: price, entryFillAt: at })
+    .where(and(eq(callouts.id, id), isNull(callouts.entryFill))).returning({ id: callouts.id });
+  return r.length > 0;
+}
+
+/** Returns true if this call set the outcome; a repeat call is a no-op returning false. */
+export async function resolveCallout(db: Db, id: string, outcome: 'WIN' | 'LOSS' | 'VOID', pnlUsd: number): Promise<boolean> {
+  const r = await db.update(callouts).set({ outcome, pnlUsd, resolvedAt: new Date() })
+    .where(and(eq(callouts.id, id), isNull(callouts.outcome))).returning({ id: callouts.id });
+  return r.length > 0;
+}
+
+export async function insertEvent(db: Db, calloutId: string, type: 'WARNING' | 'LOCK_IN', at: Date, value: number): Promise<void> {
+  await db.insert(calloutEvents).values({ calloutId, type, at, value });
+}
+
+export async function insertHidden(db: Db, row: typeof hiddenSignals.$inferInsert): Promise<void> {
+  await db.insert(hiddenSignals).values(row);
+}
+
+export async function insertScalp(db: Db, row: typeof scalpResults.$inferInsert): Promise<void> {
+  await db.insert(scalpResults).values(row).onConflictDoNothing();
+}
+
+export async function pendingCallouts(db: Db, olderThanSec: number, nowSec = Math.floor(Date.now() / 1000)): Promise<CalloutRow[]> {
+  return db.select().from(callouts)
+    .where(and(isNull(callouts.outcome), lte(callouts.windowEnd, nowSec - olderThanSec)))
+    .orderBy(asc(callouts.id));
+}
+
+export async function upsertBars1s(db: Db, bars: BarRow[]): Promise<void> {
+  if (bars.length === 0) return;
+  await db.insert(bars1s).values(bars).onConflictDoUpdate({
+    target: bars1s.t,
+    set: {
+      o: sql`excluded.o`, h: sql`excluded.h`, l: sql`excluded.l`, c: sql`excluded.c`,
+      buyVol: sql`excluded.buy_vol`, sellVol: sql`excluded.sell_vol`,
+    },
+  });
+}
+
+export async function insertBar1m(db: Db, bar: BarRow): Promise<void> {
+  await db.insert(bars1m).values(bar).onConflictDoNothing();
+}
+
+/** Prune 1s bars older than 7 days (called hourly). */
+export async function prune1s(db: Db, nowSec = Math.floor(Date.now() / 1000)): Promise<void> {
+  await db.delete(bars1s).where(lt(bars1s.t, nowSec - 7 * 86400));
+}
+
+export async function calloutsForDay(db: Db, day: string, opts: { publicOnly: boolean }): Promise<CalloutRow[]> {
+  const start = new Date(`${day}T00:00:00.000Z`);
+  const end = new Date(start.getTime() + 86400_000);
+  const conds = [gte(callouts.publishedAt, start), lt(callouts.publishedAt, end)];
+  if (opts.publicOnly) conds.push(eq(callouts.public, true));
+  return db.select().from(callouts).where(and(...conds)).orderBy(asc(callouts.id));
+}
+
+export async function insertDailyHash(db: Db, row: typeof dailyHashes.$inferInsert): Promise<void> {
+  await db.insert(dailyHashes).values(row);
+}
+
+export async function lastDailyHash(db: Db): Promise<typeof dailyHashes.$inferSelect | null> {
+  const r = await db.select().from(dailyHashes).orderBy(sql`${dailyHashes.day} desc`).limit(1);
+  return r[0] ?? null;
+}
+
+export async function getKillSwitch(db: Db): Promise<boolean> {
+  const r = await db.select().from(engineState).where(eq(engineState.key, 'kill_switch')).limit(1);
+  return r[0]?.value === true;
+}
+
+export async function planFor(db: Db, userId: string, now = new Date()): Promise<'free' | 'pro'> {
+  const r = await db.select().from(profiles).where(eq(profiles.userId, userId)).limit(1);
+  const p = r[0];
+  if (!p || p.plan !== 'pro') return 'free';
+  if (p.planUntil && p.planUntil <= now) return 'free';
+  return 'pro';
+}

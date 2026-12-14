@@ -1,0 +1,135 @@
+import type { PublishedCall } from '@dexup/core';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { sql } from 'drizzle-orm';
+import { createDb, type Db } from '../src/db/client.ts';
+import {
+  calloutsForDay, getKillSwitch, insertCallout, insertDailyHash, lastDailyHash, pendingCallouts, planFor,
+  resolveCallout, setEntryFill, upsertBars1s,
+} from '../src/db/repo.ts';
+import { engineState, profiles } from '../src/db/schema.ts';
+
+async function expectAppendOnly(p: Promise<unknown>) {
+  const err = await p.then(() => null, (e: Error & { cause?: Error }) => e);
+  expect(err).not.toBeNull();
+  expect(err?.cause?.message ?? err?.message).toMatch(/append-only/);
+}
+
+const call = (id: string, publishedSec: number, end = publishedSec + 200): PublishedCall => ({
+  id,
+  window: { kind: '5m', start: end - 300, end, slug: `btc-updown-5m-${end - 300}` },
+  publishedSec,
+  direction: 'UP',
+  grade: 'A',
+  p: 0.66,
+  agree: 0.7,
+  reasons: ['rsi', 'macd'],
+  askAtPublish: 0.5,
+  maxPrice: 0.58,
+  edge: 0.09,
+  priceToBeat: 100000.5,
+  modelVersion: 'v0',
+  votes: { rsi: 1, macd: -1 },
+});
+
+describe.skipIf(!process.env.DATABASE_URL)('repo', () => {
+  let db: Db;
+  let close: () => Promise<void>;
+  beforeAll(() => ({ db, close } = createDb(process.env.DATABASE_URL!)));
+  afterAll(() => close());
+  beforeEach(async () => {
+    await db.execute(sql`TRUNCATE callouts, callout_events, bars_1s, daily_hashes, profiles, engine_state`);
+  });
+
+  it('insert then read callout', async () => {
+    await insertCallout(db, call('c1', 1_800_000_000), true);
+    const rows = await calloutsForDay(db, '2027-01-15', { publicOnly: false });
+    expect(rows).toHaveLength(1);
+    const r = rows[0]!;
+    expect(r).toMatchObject({
+      id: 'c1', kind: '5m', direction: 'UP', grade: 'A', p: 0.66, reasons: ['rsi', 'macd'],
+      votes: { rsi: 1, macd: -1 }, public: true, outcome: null, entryFill: null, priceToBeat: 100000.5,
+    });
+    expect(r.publishedAt.getTime()).toBe(1_800_000_000_000);
+    expect(r.windowEnd).toBe(1_800_000_200);
+  });
+
+  it('calloutsForDay filters by UTC day and publicOnly, ordered by id', async () => {
+    await insertCallout(db, call('b', 1_800_000_000), false);
+    await insertCallout(db, call('a', 1_800_000_100), true);
+    await insertCallout(db, call('z', 1_800_000_000 + 86400), true);
+    expect((await calloutsForDay(db, '2027-01-15', { publicOnly: false })).map((r) => r.id)).toEqual(['a', 'b']);
+    expect((await calloutsForDay(db, '2027-01-15', { publicOnly: true })).map((r) => r.id)).toEqual(['a']);
+  });
+
+  it('resolveCallout twice keeps first outcome', async () => {
+    await insertCallout(db, call('c1', 1_800_000_000), true);
+    expect(await resolveCallout(db, 'c1', 'WIN', 12.5)).toBe(true);
+    expect(await resolveCallout(db, 'c1', 'LOSS', -5)).toBe(false);
+    const r = (await calloutsForDay(db, '2027-01-15', { publicOnly: false }))[0]!;
+    expect(r.outcome).toBe('WIN');
+    expect(r.pnlUsd).toBe(12.5);
+    expect(r.resolvedAt).toBeInstanceOf(Date);
+  });
+
+  it('setEntryFill sets once', async () => {
+    await insertCallout(db, call('c1', 1_800_000_000), true);
+    expect(await setEntryFill(db, 'c1', 0.52, new Date(1_800_000_010_000))).toBe(true);
+    expect(await setEntryFill(db, 'c1', 0.9, new Date())).toBe(false);
+    const r = (await calloutsForDay(db, '2027-01-15', { publicOnly: false }))[0]!;
+    expect(r.entryFill).toBe(0.52);
+  });
+
+  it('pendingCallouts returns only unresolved, ended callouts', async () => {
+    await insertCallout(db, call('old', 1_800_000_000, 1_800_000_100), true);
+    await insertCallout(db, call('done', 1_800_000_000, 1_800_000_100), true);
+    await insertCallout(db, call('fresh', 1_800_000_000, 1_800_000_900), true);
+    await resolveCallout(db, 'done', 'WIN', 1);
+    const rows = await pendingCallouts(db, 60, 1_800_000_200);
+    expect(rows.map((r) => r.id)).toEqual(['old']);
+    expect(await pendingCallouts(db, 150, 1_800_000_200)).toHaveLength(0);
+  });
+
+  it('UPDATE of direction is rejected by trigger', async () => {
+    await insertCallout(db, call('c1', 1_800_000_000), true);
+    await expectAppendOnly(db.execute(sql`UPDATE callouts SET direction = 'DOWN' WHERE id = 'c1'`));
+    await expectAppendOnly(db.execute(sql`UPDATE callouts SET outcome = 'WIN', direction = 'DOWN' WHERE id = 'c1'`));
+  });
+
+  it('allowed fields cannot be overwritten once set', async () => {
+    await insertCallout(db, call('c1', 1_800_000_000), true);
+    await resolveCallout(db, 'c1', 'WIN', 1);
+    await expectAppendOnly(db.execute(sql`UPDATE callouts SET outcome = 'LOSS' WHERE id = 'c1'`));
+  });
+
+  it('DELETE is rejected', async () => {
+    await insertCallout(db, call('c1', 1_800_000_000), true);
+    await expectAppendOnly(db.execute(sql`DELETE FROM callouts WHERE id = 'c1'`));
+  });
+
+  it('planFor defaults to free', async () => {
+    const uid = '00000000-0000-4000-8000-000000000001';
+    expect(await planFor(db, uid)).toBe('free');
+    await db.insert(profiles).values({ userId: uid, plan: 'pro' });
+    expect(await planFor(db, uid)).toBe('pro');
+    await db.execute(sql`UPDATE profiles SET plan_until = now() - interval '1 day'`);
+    expect(await planFor(db, uid)).toBe('free');
+  });
+
+  it('getKillSwitch defaults false, reads engine_state', async () => {
+    expect(await getKillSwitch(db)).toBe(false);
+    await db.insert(engineState).values({ key: 'kill_switch', value: true });
+    expect(await getKillSwitch(db)).toBe(true);
+  });
+
+  it('upsertBars1s overwrites by t; daily hash round trip', async () => {
+    await upsertBars1s(db, [{ t: 1, o: 1, h: 2, l: 0.5, c: 1.5, buyVol: 1, sellVol: 2 }]);
+    await upsertBars1s(db, [{ t: 1, o: 1, h: 3, l: 0.5, c: 2, buyVol: 5, sellVol: 2 }]);
+    const r = await db.execute(sql`SELECT h, buy_vol FROM bars_1s WHERE t = 1`);
+    expect(r).toHaveLength(1);
+    expect(r[0]).toMatchObject({ h: 3, buy_vol: 5 });
+    expect(await lastDailyHash(db)).toBeNull();
+    await insertDailyHash(db, { day: '2027-01-14', prevHash: 'g', hash: 'h1', count: 3 });
+    await insertDailyHash(db, { day: '2027-01-15', prevHash: 'h1', hash: 'h2', count: 4 });
+    expect((await lastDailyHash(db))?.hash).toBe('h2');
+  });
+});
