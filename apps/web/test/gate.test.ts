@@ -7,7 +7,7 @@ import { callRow, insertCalls } from './helpers/calls';
 
 function rows(n: number, wins: number, over: Partial<GateRow> = {}): GateRow[] {
   return Array.from({ length: n }, (_, i) => ({
-    grade: 'A', outcome: i < wins ? 'WIN' : 'LOSS', pnlUsd: i < wins ? 60 : -100, ...over,
+    grade: 'A+', outcome: i < wins ? 'WIN' : 'LOSS', pnlUsd: i < wins ? 60 : -100, ...over,
   }));
 }
 
@@ -25,39 +25,41 @@ describe('wilson', () => {
 
 describe('gateStatus', () => {
   it('gate fails under 100 calls', () => {
-    const g = gateStatus(rows(99, 66));
-    expect(g.A.n).toBe(99);
-    expect(g.A.pass).toBe(false);
+    const g = gateStatus(rows(99, 72));
+    expect(g['A+'].n).toBe(99);
+    expect(g['A+'].pass).toBe(false);
   });
 
-  it('gate passes for A with 110 calls at 0.66 and positive roi', () => {
-    const g = gateStatus(rows(110, 73)); // 73/110 = 0.664; ROI = (73·60 − 37·100)/11000 > 0
-    expect(g.A).toMatchObject({ n: 110, bandLow: 0.64, bandHigh: 0.7, pass: true });
-    expect(g.A.winRate).toBeCloseTo(0.6636, 3);
-    expect(g.A.roiPct).toBeGreaterThan(0);
-    expect(g.A.wilsonLow).toBeLessThan(0.66);
-    expect(g.A.wilsonHigh).toBeGreaterThan(0.66);
+  it('gate passes for A+ with 110 calls at 0.73 and positive roi', () => {
+    const g = gateStatus(rows(110, 80)); // 80/110 = 0.727; ROI = (80·60 − 30·100)/11000 > 0
+    expect(g['A+']).toMatchObject({ n: 110, bandLow: 0.7, bandHigh: 1, pass: true });
+    expect(g['A+'].winRate).toBeCloseTo(0.7273, 3);
+    expect(g['A+'].roiPct).toBeGreaterThan(0);
+    expect(g['A+'].wilsonLow).toBeLessThan(0.73);
+    expect(g['A+'].wilsonHigh).toBeGreaterThan(0.73);
   });
 
   it('fails when ROI is not positive even if the win rate fits', () => {
-    const g = gateStatus(rows(110, 73, { pnlUsd: -1 }));
-    expect(g.A.pass).toBe(false);
+    const g = gateStatus(rows(110, 80, { pnlUsd: -1 }));
+    expect(g['A+'].pass).toBe(false);
   });
 
   it('fails when the interval misses the band', () => {
-    const g = gateStatus(rows(400, 360)); // 0.90 → interval far above A's [0.64, 0.70]
-    expect(g.A.wilsonLow).toBeGreaterThan(0.7);
-    expect(g.A.pass).toBe(false);
+    const g = gateStatus(rows(400, 240)); // 0.60 → interval far below A+'s [0.70, 1]
+    expect(g['A+'].wilsonHigh).toBeLessThan(0.7);
+    expect(g['A+'].pass).toBe(false);
   });
 
-  it('counts paper (non-public) calls; skips VOID and pending; bands per grade', () => {
+  it('counts paper (non-public) calls; skips VOID and pending; ignores old A and B calls', () => {
     const g = gateStatus([
-      ...rows(3, 2, { grade: 'B' }),
-      { grade: 'B', outcome: 'VOID', pnlUsd: 0 },
-      { grade: 'B', outcome: null, pnlUsd: null },
+      ...rows(3, 2, { grade: 'A+' }),
+      ...rows(5, 5, { grade: 'A' }),
+      ...rows(5, 5, { grade: 'B' }),
+      { grade: 'A+', outcome: 'VOID', pnlUsd: 0 },
+      { grade: 'A+', outcome: null, pnlUsd: null },
     ]);
-    expect(g.B).toMatchObject({ n: 3, bandLow: 0.58, bandHigh: 0.64 });
-    expect(g['A+']).toMatchObject({ n: 0, bandLow: 0.7, bandHigh: 1, pass: false });
+    expect(Object.keys(g)).toEqual(['A+']);
+    expect(g['A+']).toMatchObject({ n: 3, bandLow: 0.7, bandHigh: 1, pass: false });
   });
 });
 
@@ -71,37 +73,36 @@ describe('gate per market (5m and 15m have their own cutoffs)', () => {
     config.gradesByKind = { '15m': { 'A+': { minP: 0.75, minAgree: 0.75 }, A: { minP: 0.68, minAgree: 0.66 }, B: { minP: 0.6, minAgree: 0.6 } } };
     const spec = { 'A+': [0.7, 1], A: [0.64, 0.7], B: [0.58, 0.64] };
     expect(gradeBands()).toEqual(spec);
-    const all = [...rows(110, 73, { kind: '5m' }), ...rows(20, 10, { kind: '15m' })];
-    expect(gateStatus(all, '5m').A).toMatchObject({ n: 110, bandLow: 0.64, pass: true });
-    expect(gateStatus(all, '15m').A).toMatchObject({ n: 20, bandLow: 0.64, bandHigh: 0.7, pass: false });
+    const all = [...rows(110, 80, { kind: '5m' }), ...rows(20, 15, { kind: '15m' })];
+    expect(gateStatus(all, '5m')['A+']).toMatchObject({ n: 110, bandLow: 0.7, pass: true });
+    expect(gateStatus(all, '15m')['A+']).toMatchObject({ n: 20, bandLow: 0.7, bandHigh: 1, pass: false });
   });
 
-  it('gateByMarket: each market on its own; all pass only when every grade of both passes', () => {
-    const pass = (kind: string) => (['A+', 'A', 'B'] as const).flatMap((grade) => {
+  it('gateByMarket: each market on its own; all pass only when A+ of both passes', () => {
+    const pass = (kind: string) => (['A+'] as const).flatMap((grade) => {
       const [lo, hi] = gradeBands()[grade];
       const wins = Math.round(110 * Math.min(0.95, (lo + hi) / 2));
       return rows(110, wins, { kind, grade, pnlUsd: 0 }).map((r) => ({ ...r, pnlUsd: r.outcome === 'WIN' ? 80 : -100 }));
     });
     const g5 = gateByMarket(pass('5m'));
-    expect(g5['5m'].A.pass).toBe(true);
-    expect(g5['15m'].A.n).toBe(0);
+    expect(g5['5m']['A+'].pass).toBe(true);
+    expect(g5['15m']['A+'].n).toBe(0);
     expect(gateAllPass(g5)).toBe(false);
     expect(gateAllPass(gateByMarket([...pass('5m'), ...pass('15m')]))).toBe(true);
-    expect(gateMissingFill(gateByMarket([{ kind: '15m', grade: 'B', outcome: 'WIN', pnlUsd: null }]))).toBe(1);
+    expect(gateMissingFill(gateByMarket([{ kind: '15m', grade: 'A+', outcome: 'WIN', pnlUsd: null }]))).toBe(1);
   });
 });
 
 describe('gateStatus and missing fills', () => {
   it('ROI only over calls with pnl; win rate over all WIN/LOSS; counts the missing fills', () => {
     const g = gateStatus([
-      { grade: 'B', outcome: 'WIN', pnlUsd: 50 },
-      { grade: 'B', outcome: 'WIN', pnlUsd: null },
-      { grade: 'B', outcome: 'LOSS', pnlUsd: -100 },
-      { grade: 'B', outcome: 'LOSS', pnlUsd: null },
+      { grade: 'A+', outcome: 'WIN', pnlUsd: 50 },
+      { grade: 'A+', outcome: 'WIN', pnlUsd: null },
+      { grade: 'A+', outcome: 'LOSS', pnlUsd: -100 },
+      { grade: 'A+', outcome: 'LOSS', pnlUsd: null },
     ]);
-    expect(g.B).toMatchObject({ n: 4, winRate: 0.5, missingFill: 2 });
-    expect(g.B.roiPct).toBeCloseTo(-25, 6); // (50 − 100) / 200
-    expect(g.A.missingFill).toBe(0);
+    expect(g['A+']).toMatchObject({ n: 4, winRate: 0.5, missingFill: 2 });
+    expect(g['A+'].roiPct).toBeCloseTo(-25, 6); // (50 − 100) / 200
   });
 });
 
@@ -227,7 +228,7 @@ describe.skipIf(!process.env.DATABASE_URL)('admin API (db)', () => {
   let ctx: Awaited<ReturnType<typeof import('./helpers/tempDb').createTempDb>>;
   beforeAll(async () => {
     ctx = await (await import('./helpers/tempDb')).createTempDb(process.env.DATABASE_URL!);
-    await insertCalls(ctx.db, [callRow({ id: 'pub', grade: 'A' }), callRow({ id: 'paper', grade: 'A', public: false, outcome: 'LOSS', pnlUsd: -100 })]);
+    await insertCalls(ctx.db, [callRow({ id: 'pub', grade: 'A+' }), callRow({ id: 'paper', grade: 'A+', public: false, outcome: 'LOSS', pnlUsd: -100 })]);
     await ctx.db.insert(scalpResults).values({ calloutId: 'paper', ruleId: '5m-a', entry: 0.55, exit: 0.4, reason: 'SL', pnlUsd: -30 });
     await ctx.db.insert(hiddenSignals).values({ kind: '5m', slug: 's', at: new Date(), direction: 'UP', grade: 'C', p: 0.55, agree: 0.5, edge: 0.01, reason: 'grade below B' });
   });
@@ -257,12 +258,12 @@ describe.skipIf(!process.env.DATABASE_URL)('admin API (db)', () => {
 
   it('gate counts paper calls; scalps and hidden are admin-only data', async () => {
     const gate = await (await (await import('../src/app/api/admin/gate/route')).GET()).json();
-    expect(gate.markets['5m'].A.n).toBe(2);
-    expect(gate.markets['15m'].A.n).toBe(0);
+    expect(gate.markets['5m']['A+'].n).toBe(2);
+    expect(gate.markets['15m']['A+'].n).toBe(0);
     expect(gate.engine).toMatchObject({ online: false, publicMode: false, publicModeSource: 'web env' });
     expect(gate.missingFill).toBe(0);
     const scalps = await (await (await import('../src/app/api/admin/scalps/route')).GET()).json();
-    expect(scalps.rows).toEqual([{ grade: 'A', kind: '5m', n: 2, holdPnl: -18.18, missingFill: 0, rules: { '5m-a': { n: 1, pnl: -30 } } }]);
+    expect(scalps.rows).toEqual([{ grade: 'A+', kind: '5m', n: 2, holdPnl: -18.18, missingFill: 0, rules: { '5m-a': { n: 1, pnl: -30 } } }]);
     const hidden = await (await (await import('../src/app/api/admin/hidden/route')).GET()).json();
     expect(hidden.rows).toHaveLength(1);
     expect(hidden.rows[0]).toMatchObject({ grade: 'C', reason: 'grade below B' });

@@ -21,8 +21,9 @@ function tick(nowSec: number, over: Partial<TickInput> = {}): TickInput {
   };
 }
 const MV = 'v0';
+/** The model graded A+/A/B (the backtest's rule); the live per-market rules are tested below. */
 function run(s: WindowState, inp: TickInput) {
-  return stepWindow(s, inp, MV);
+  return stepWindow(s, inp, MV, 'grades');
 }
 function callOf(r: { events: EngineEvent[] }) {
   const e = r.events.find((x) => x.type === 'CALLOUT');
@@ -185,29 +186,13 @@ describe('stepWindow', () => {
     expect(b.events).toEqual([]);
   });
 
-  it('warning once when p drops to 0.44 after the call', () => {
+  it('no "momentum turned" warning: a call stands even when the model flips against it', () => {
     const r1 = run(initWindow(w5), tick(w5.start + 6));
     expect(types(r1)).toEqual(['CALLOUT']);
-    const low = ev({ pUp: 0.44 });
-    const r2 = run(r1.state, tick(w5.start + 7, { eval: low }));
-    expect(r2.events).toEqual([{ type: 'WARNING', callId: w5.slug, p: 0.44 }]);
-    const r3 = run(r2.state, tick(w5.start + 8, { eval: low }));
-    expect(r3.events).toEqual([]);
-  });
-
-  it('warning uses 1 - pUp for DOWN calls and not at 0.5', () => {
-    const down = ev({ pUp: 0.28, direction: 'DOWN', p: 0.72 });
-    const r1 = run(initWindow(w5), tick(w5.start + 6, { eval: down }));
-    const r2 = run(r1.state, tick(w5.start + 7, { eval: ev({ pUp: 0.5, direction: 'UP', p: 0.5 }) }));
-    expect(r2.events).toEqual([]); // P(DOWN) = 0.5, not below
-    const r3 = run(r2.state, tick(w5.start + 8, { eval: ev({ pUp: 0.6 }) }));
-    expect(r3.events[0]).toMatchObject({ type: 'WARNING' });
-  });
-
-  it('no warning with null eval', () => {
-    const r1 = run(initWindow(w5), tick(w5.start + 6));
-    const r2 = run(r1.state, tick(w5.start + 7, { eval: null }));
+    const r2 = run(r1.state, tick(w5.start + 7, { eval: ev({ pUp: 0.1 }) }));
     expect(r2.events).toEqual([]);
+    const r3 = run(r2.state, tick(w5.start + 8, { eval: null }));
+    expect(r3.events).toEqual([]);
   });
 
   it('lock-in once at bid 0.91', () => {
@@ -221,21 +206,15 @@ describe('stepWindow', () => {
     expect(r4.events).toEqual([]);
   });
 
-  it('warning boundary: pUp 0.45 no warning, 0.44 warns', () => {
-    const c = run(initWindow(w5), tick(w5.start + 6)).state;
-    expect(run(c, tick(w5.start + 7, { eval: ev({ pUp: 0.45 }) })).events).toEqual([]);
-    expect(types(run(c, tick(w5.start + 7, { eval: ev({ pUp: 0.44 }) })))).toEqual(['WARNING']);
-  });
-
   it('lock-in boundary: bid exactly 0.90 fires', () => {
     const c = run(initWindow(w5), tick(w5.start + 6)).state;
     expect(types(run(c, tick(w5.start + 7, { bidCalled: 0.9 })))).toEqual(['LOCK_IN']);
   });
 
-  it('warning and lock-in can fire on the same tick', () => {
+  it('lock-in fires whatever the model now says', () => {
     const c = run(initWindow(w5), tick(w5.start + 6)).state;
     const r = run(c, tick(w5.start + 7, { eval: ev({ pUp: 0.3 }), bidCalled: 0.95 }));
-    expect(types(r)).toEqual(['WARNING', 'LOCK_IN']);
+    expect(types(r)).toEqual(['LOCK_IN']);
   });
 
   it('tick at end after a call emits only CLOSED even with low p and high bid', () => {
@@ -281,5 +260,58 @@ describe('stepWindow', () => {
     const snap2 = JSON.stringify(called);
     run(called, tick(w5.start + 7, { eval: ev({ pUp: 0.4 }), bidCalled: 0.95 }));
     expect(JSON.stringify(called)).toBe(snap2);
+  });
+});
+
+describe('stepWindow: live call rules (only A+ is published)', () => {
+  const burst5 = { type: 'burst', atSec: 30, lateSec: 10, minZ: 2, sigmaMinutes: 30, winRate: 0.83, version: 'burst-z2' } as const;
+  const model15 = { type: 'model', minP: 0.78, minAgree: 0.65, latestSec: 60 } as const;
+  const up = { direction: 'UP' as const, z: 2.4 };
+
+  it('5m: no call before the burst second, even on a strong model read', () => {
+    const r = stepWindow(initWindow(w5), tick(w5.start + 10, { eval: ev({ grade: 'A+', p: 0.9 }), burst: up }), MV, burst5);
+    expect(types(r)).not.toContain('CALLOUT');
+  });
+
+  it('5m: a burst at 0:30 publishes an A+ call its way, at the rule win rate', () => {
+    const r = stepWindow(initWindow(w5), tick(w5.start + 30, { eval: ev({ direction: 'DOWN', grade: 'C' }), burst: up }), MV, burst5);
+    const c = callOf(r);
+    expect(c.grade).toBe('A+');
+    expect(c.direction).toBe('UP');
+    expect(c.p).toBe(0.83);
+    expect(c.modelVersion).toBe('burst-z2');
+    expect(c.reasons[0]).toMatch(/2\.4× a normal minute up/);
+  });
+
+  it('5m: a DOWN burst uses the down ask', () => {
+    const r = stepWindow(initWindow(w5), tick(w5.start + 31, { askUp: 0.99, askDown: 0.6, burst: { direction: 'DOWN', z: -3 } }), MV, burst5);
+    expect(callOf(r).askAtPublish).toBe(0.6);
+  });
+
+  it('5m: no burst, or after the late window, means no call', () => {
+    expect(types(stepWindow(initWindow(w5), tick(w5.start + 30, { burst: null }), MV, burst5))).not.toContain('CALLOUT');
+    expect(types(stepWindow(initWindow(w5), tick(w5.start + 41, { burst: up }), MV, burst5))).not.toContain('CALLOUT');
+  });
+
+  it('5m: an ask too high for 83% gives no call', () => {
+    const r = stepWindow(initWindow(w5), tick(w5.start + 30, { askUp: 0.84, burst: up }), MV, burst5);
+    expect(types(r)).not.toContain('CALLOUT');
+  });
+
+  it('15m: only a very sure, early model read is called, as A+', () => {
+    const weak = stepWindow(initWindow(w15), tick(w15.start + 20, { eval: ev({ p: 0.77, grade: 'A+', agree: 30 }) }), MV, model15);
+    expect(types(weak)).not.toContain('CALLOUT');
+    const lowAgree = stepWindow(initWindow(w15), tick(w15.start + 20, { eval: ev({ p: 0.8, agree: 19, total: 31 }) }), MV, model15);
+    expect(types(lowAgree)).not.toContain('CALLOUT');
+    const late = stepWindow(initWindow(w15), tick(w15.start + 61, { eval: ev({ p: 0.8, agree: 25, total: 31 }) }), MV, model15);
+    expect(types(late)).not.toContain('CALLOUT');
+    const ok = stepWindow(initWindow(w15), tick(w15.start + 60, { eval: ev({ p: 0.8, agree: 25, total: 31, grade: 'A' }) }), MV, model15);
+    expect(callOf(ok).grade).toBe('A+');
+    expect(callOf(ok).modelVersion).toBe(MV);
+  });
+
+  it('defaults to config.callRules', () => {
+    const r = stepWindow(initWindow(w5), tick(w5.start + 6, { eval: ev({ grade: 'A+', p: 0.95 }) }), MV);
+    expect(types(r)).not.toContain('CALLOUT');
   });
 });

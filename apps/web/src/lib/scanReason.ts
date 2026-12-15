@@ -40,8 +40,10 @@ export interface AdminRead {
 }
 
 export interface NoCallRead {
-  /** Always the same plain words: a no-call state never names a direction or a grade. */
+  /** "Leaning UP" / "Leaning DOWN" from the live read, or "No call yet for this window" without one. */
   headline: string;
+  /** The live read's direction (not a call), or null while there is no read or the engine warms up. */
+  lean: Direction | null;
   /** One muted line on why there is no call yet. */
   reason: string;
   agree: number;
@@ -51,6 +53,11 @@ export interface NoCallRead {
 }
 
 export const NO_CALL_HEADLINE = 'No call yet for this window';
+
+/** "Leaning UP": the headline while there is no call but there is a live read. */
+export function leanHeadline(d: Direction): string {
+  return `Leaning ${d}`;
+}
 
 const SHOWN: readonly Grade[] = ['A+', 'A', 'B'];
 
@@ -89,8 +96,9 @@ export interface ScanViewer {
 }
 
 /**
- * Why the bot has not posted a call yet, in words a non-trader can follow. Nothing here reads as a
- * call: no lean, no grade, no win chance (those go to admins only, in `adminRead`). Grade cutoffs
+ * Why the bot has not posted a call yet, in words a non-trader can follow. The headline names the
+ * live lean (never a grade or win chance: those go to admins only, in `adminRead`), so between calls
+ * the panel says which way the read leans. No lean without a read or while warming up. Grade cutoffs
  * and the worth-it edge are the scan's own market's (5m and 15m are different markets).
  */
 export function whyNoCall(
@@ -103,7 +111,9 @@ export function whyNoCall(
   const adminRead: AdminRead | null = viewer.admin && scan
     ? { lean: scan.direction, winChance: hasP ? Math.round(scan.p! * 100) : null, grade: scan.grade, agree: scan.agree, total }
     : null;
-  const done = (reason: string): NoCallRead => ({ headline: NO_CALL_HEADLINE, reason, agree: scan?.agree ?? 0, total, adminRead });
+  const lean = scan && !scan.warming ? scan.direction : null;
+  const headline = lean ? leanHeadline(lean) : NO_CALL_HEADLINE;
+  const done = (reason: string): NoCallRead => ({ headline, lean, reason, agree: scan?.agree ?? 0, total, adminRead });
   if (!scan) return done('Waiting for live data…');
   if (scan.warming) return done(warmupLine(scan.warmup));
 

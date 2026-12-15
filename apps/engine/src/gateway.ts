@@ -12,7 +12,8 @@ export const RECHECK_MS = 60_000;
 export const MAX_PAYLOAD_BYTES = 64 * 1024;
 /** A socket may re-authenticate at most this often. */
 const REAUTH_EVERY_MS = 5_000;
-const RESULTS_LIMIT = 20;
+/** Settled results sent in a snapshot, per market (the dashboard's "Recent" row shows 25). */
+export const RESULTS_PER_MARKET = 25;
 /** A client this far behind is dropped rather than buffered without limit. */
 const MAX_BUFFERED_BYTES = 4 * 1024 * 1024;
 const CLOSE_AUTH = 4401;
@@ -70,7 +71,7 @@ export interface GatewayDeps {
   localViewer?: 'admin' | null;
   planFor(userId: string): Promise<Plan>;
   snapshotState(): { windows: WindowInfo[]; calls: ActiveCall[]; bars1s: SnapshotBars; bars1m: SnapshotBars; healthy: boolean };
-  recentResults(opts: { limit: number; publicOnly: boolean; publishedBeforeSec?: number }): Promise<ResultSummary[]>;
+  recentResults(opts: { limit: number; publicOnly: boolean; publishedBeforeSec?: number; kind?: '5m' | '15m' }): Promise<ResultSummary[]>;
   /** Publish time and visibility of a call this process has not seen (e.g. published before a restart). */
   callInfo(callId: string): Promise<CallInfo | null>;
   nowSec?: () => number;
@@ -278,7 +279,13 @@ export class Gateway {
 
   private async sendSnapshot(s: Sock): Promise<void> {
     try {
-      const results = await this.deps.recentResults({ limit: RESULTS_LIMIT, publicOnly: !s.admin });
+      // The last 25 per market, so a busy 5m market never crowds 15m results out; newest first.
+      const perKind = await Promise.all((['5m', '15m'] as const).map((kind) =>
+        this.deps.recentResults({ limit: RESULTS_PER_MARKET, publicOnly: !s.admin, kind })));
+      const seen = new Set<string>();
+      const results = perKind.flat()
+        .filter((r) => (seen.has(r.id) ? false : (seen.add(r.id), true)))
+        .sort((a, b) => b.publishedSec - a.publishedSec);
       // In-memory state is read after the only await, and the socket goes live in the same
       // synchronous step, so no live message can fall between the snapshot and going live.
       const st = this.deps.snapshotState();

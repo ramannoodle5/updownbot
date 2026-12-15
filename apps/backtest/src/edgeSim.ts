@@ -119,6 +119,7 @@ export async function edgeSim(
           bidCalled: null,
         },
         spec.version,
+        'grades', // the model graded A+/A/B: this simulator tunes the grade tables
       );
       state = step.state;
       const ev = step.events.find((e) => e.type === 'CALLOUT');

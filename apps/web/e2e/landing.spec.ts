@@ -4,7 +4,7 @@ const DISCLAIMER = "Not financial advice. Prediction markets are risky. Past res
 
 test('landing shows disclaimer and stats link', async ({ page }) => {
   await page.goto('/');
-  await expect(page.getByRole('heading', { level: 1 })).toContainText('BTC Up/Down callouts for Polymarket, graded A+ to B');
+  await expect(page.getByRole('heading', { level: 1 })).toContainText('BTC Up/Down callouts for Polymarket, A+ calls only');
   await expect(page.getByText(DISCLAIMER).first()).toBeVisible();
   const statsLink = page.getByRole('link', { name: 'See every call', exact: true });
   await expect(statsLink).toHaveAttribute('href', '/results');

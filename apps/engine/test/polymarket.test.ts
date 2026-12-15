@@ -5,7 +5,7 @@ import { windowFor } from '@dexup/core';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { ClobBooks } from '../src/polymarket/clob.ts';
-import { clearMarketCache, findMarket, marketOutcome, waitForMarket } from '../src/polymarket/gamma.ts';
+import { clearMarketCache, eventPrices, findMarket, marketOutcome, waitForMarket } from '../src/polymarket/gamma.ts';
 import { ChainlinkTwap } from '../src/polymarket/rtds.ts';
 
 const fx = (name: string): any => JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8'));
@@ -15,6 +15,10 @@ const OPEN_5M = fx('polymarket-gamma-5m-open.json');
 const OPEN_15M = fx('polymarket-gamma-15m-open.json');
 const RESOLVED_UP = fx('polymarket-gamma-5m-resolved-up.json');
 const RESOLVED_DOWN = fx('polymarket-gamma-5m-resolved-down.json');
+// Real captures (2026-12-15 ~02:33 UTC) of /events: priced, not yet priced, settled.
+const EVENT_OPEN = fx('polymarket-gamma-event-5m-open.json');
+const EVENT_PENDING = fx('polymarket-gamma-event-5m-pending.json');
+const EVENT_SETTLED = fx('polymarket-gamma-event-5m-settled.json');
 const BOOK_DUMP = fx('polymarket-clob-book-dump.json');
 const PRICE_CHANGE = fx('polymarket-clob-price-change.json');
 const REST_BOOK = fx('polymarket-clob-rest-book.json');
@@ -187,6 +191,32 @@ describe('gamma marketOutcome', () => {
       expect(await outcome(body)).toBeNull();
     }
     expect(await marketOutcome(W5.slug, { fetch: fakeFetch(new Error('down')).fn, ...quiet })).toBeNull();
+  });
+});
+
+describe('gamma eventPrices', () => {
+  it('an open window: the official price to beat, no final price yet (real capture)', async () => {
+    const f = fakeFetch(EVENT_OPEN);
+    expect(await eventPrices('btc-updown-5m-1797301800', { fetch: f.fn, ...quiet })).toEqual({ priceToBeat: 45617.8759905655, finalPrice: null });
+    // A unique parameter skips Gamma's ~5 min CDN cache, which would hide a newly published price.
+    expect(f.urls).toHaveLength(1);
+    expect(f.urls[0]).toMatch(/^https:\/\/gamma-api\.polymarket\.com\/events\?slug=btc-updown-5m-1797301800&_=\d+$/);
+  });
+
+  it('a settled window: both prices (real capture)', async () => {
+    expect(await eventPrices('btc-updown-5m-1797301200', { fetch: fakeFetch(EVENT_SETTLED).fn, ...quiet }))
+      .toEqual({ priceToBeat: 45440.496547377894, finalPrice: 45520.27096267316 });
+  });
+
+  it('nothing yet (no eventMetadata), another slug, an empty list, a bad price or a failure: nulls', async () => {
+    const none = { priceToBeat: null, finalPrice: null };
+    expect(await eventPrices('btc-updown-5m-1797302100', { fetch: fakeFetch(EVENT_PENDING).fn, ...quiet })).toEqual(none);
+    expect(await eventPrices('btc-updown-5m-1', { fetch: fakeFetch(EVENT_OPEN).fn, ...quiet })).toEqual(none);
+    expect(await eventPrices('btc-updown-5m-1', { fetch: fakeFetch([]).fn, ...quiet })).toEqual(none);
+    const bad = [{ ...EVENT_OPEN[0], eventMetadata: { priceToBeat: -5 } }];
+    expect(await eventPrices(EVENT_OPEN[0].slug, { fetch: fakeFetch(bad).fn, ...quiet })).toEqual(none);
+    expect(await eventPrices(EVENT_OPEN[0].slug, { fetch: fakeFetch(new Error('down')).fn, ...quiet })).toEqual(none);
+    expect(await eventPrices(EVENT_OPEN[0].slug, { fetch: fakeFetch({ status: 500 }).fn, ...quiet })).toEqual(none);
   });
 });
 

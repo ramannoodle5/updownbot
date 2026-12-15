@@ -45,7 +45,7 @@ export function callFor(window: MarketWindow, over: Partial<PublishedCall> = {})
 export function resultFor(window: MarketWindow, outcome: ResultSummary['outcome'], over: Partial<ResultSummary> = {}): ResultSummary {
   return {
     id: window.slug, kind: window.kind, slug: window.slug, windowStart: window.start, windowEnd: window.end,
-    publishedSec: window.start + 40, direction: 'UP', grade: 'A', p: 0.66, askAtPublish: 0.52, entryFill: 0.53,
+    publishedSec: window.start + 40, direction: 'UP', grade: 'A+', p: 0.66, askAtPublish: 0.52, entryFill: 0.53,
     priceToBeat: 101_000, outcome, pnlUsd: outcome === 'WIN' ? 88.68 : -100, public: true, ...over,
   };
 }

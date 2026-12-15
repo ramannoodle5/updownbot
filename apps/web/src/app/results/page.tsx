@@ -10,9 +10,12 @@ import { Card } from '../../components/ui/Card';
 import { Disclaimer } from '../../components/ui/Disclaimer';
 import { GradeBadge } from '../../components/ui/GradeBadge';
 import { Icon } from '../../components/ui/Icon';
+import { practiceView } from '../../lib/access';
+import { getViewer } from '../../lib/auth';
 import { cn } from '../../lib/cn';
+import { publicMode } from '../../lib/env';
 import { getDb } from '../../lib/db/client';
-import { cents, marketLabel, pct, signedPct, usd, utc } from '../../lib/format';
+import { cents, marketLabel, pct, utc } from '../../lib/format';
 import {
   listDailyHashes, listPublicCalls, publicModelVersions, publicStatRows, type DailyHash, type PublicCall,
 } from '../../lib/queries/public';
@@ -30,8 +33,7 @@ export default function ResultsPage({ searchParams }: { searchParams: SP }) {
   return (
     <div className="mx-auto max-w-6xl px-5 py-14 sm:px-8 sm:py-20">
       <PageHeader eyebrow="Track record" title="Every call, on the record">
-        Every callout DexUp has posted, settled on Polymarket’s own result. Nothing is removed or edited. Results
-        assume a $100 buy at the average price 10 seconds after each call. A call appears here once its window has closed and Polymarket has settled it.
+        Every callout DexUp has posted, settled on Polymarket’s own result. Nothing is removed or edited. A call appears here once its window has closed and Polymarket has settled it.
       </PageHeader>
       <Suspense fallback={<ResultsSkeleton />}>
         <Results searchParams={searchParams} />
@@ -54,10 +56,13 @@ async function Results({ searchParams }: { searchParams: SP }) {
   }
   const { filters, page } = parseResultsQuery(sp);
   const now = new Date();
+  // Admins in paper mode see the practice calls (never visitors, never once PUBLIC_MODE is on).
+  const practice = practiceView(await getViewer(), publicMode());
+  const scope = practice ? 'practice' : 'public';
   const [list, statRows, models, hashes] = await Promise.all([
-    listPublicCalls(db, filters, { page, pageSize: RESULTS_PAGE_SIZE }, now),
-    publicStatRows(db, now),
-    publicModelVersions(db, now),
+    listPublicCalls(db, filters, { page, pageSize: RESULTS_PAGE_SIZE }, now, scope),
+    publicStatRows(db, now, scope),
+    publicModelVersions(db, now, scope),
     listDailyHashes(db, 14),
   ]);
   const summary = summarize(statRows);
@@ -66,31 +71,37 @@ async function Results({ searchParams }: { searchParams: SP }) {
 
   return (
     <>
+      {practice && (
+        <Card className="mt-10 border-accent/40 bg-accent/5 p-5 text-sm leading-relaxed text-text sm:p-6">
+          <p className="font-semibold">Practice results</p>
+          <p className="mt-1 text-muted">
+            DexUp is in practice mode, so these calls are not on the public record. Only admins see them here.
+            Visitors see the public record, which starts when DexUp goes live.
+          </p>
+        </Card>
+      )}
       <section className="mt-12" aria-labelledby="alltime-heading">
         <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
           <h2 id="alltime-heading" className="text-sm font-semibold uppercase tracking-wider text-muted">All-time stats</h2>
-          <p className="text-xs text-muted">Every public call ever posted. The filters below change the list, not these numbers.</p>
+          <p className="text-xs text-muted">{practice ? 'Every practice call so far.' : 'Every public call ever posted.'} The filters below change the list, not these numbers.</p>
         </div>
         <GradeStats summary={summary} />
         <div className="mt-4 grid gap-4 md:grid-cols-2">
           <Breakdown title="By market" rows={Object.entries(summary.byKind).map(([k, b]) => [marketLabel(k), b])} />
           <Breakdown title="By model version" rows={Object.entries(summary.byModel).map(([k, b]) => [k, b])} />
         </div>
-        {summary.all.missingPnl > 0 && (
-          <p className="mt-3 text-xs text-muted">
-            <span className="tabular-nums">{summary.all.missingPnl}</span> settled call{summary.all.missingPnl === 1 ? '' : 's'} had
-            no fill 10 seconds after posting. They count toward the win rate but not toward ROI.
-          </p>
-        )}
       </section>
 
       <section className="mt-14" aria-labelledby="calls-heading">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <h2 id="calls-heading" className="text-2xl font-bold tracking-tight text-text">All calls</h2>
-          <a href={csvHref} className={buttonClass('secondary', 'sm')} download>
-            <svg viewBox="0 0 20 20" className="size-4" aria-hidden="true"><path d="M10 3v9m0 0-3.5-3.5M10 12l3.5-3.5M4 15.5h12" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
-            Download CSV
-          </a>
+          {/* The CSV is the public record only, so it is not offered in the practice view. */}
+          {!practice && (
+            <a href={csvHref} className={buttonClass('secondary', 'sm')} download>
+              <svg viewBox="0 0 20 20" className="size-4" aria-hidden="true"><path d="M10 3v9m0 0-3.5-3.5M10 12l3.5-3.5M4 15.5h12" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
+              Download CSV
+            </a>
+          )}
         </div>
         <Filters sp={sp} models={models} />
         <CallsTable rows={list.rows} filtered={Object.values(filters).some((v) => v !== undefined)} />
@@ -115,7 +126,7 @@ function Breakdown({ title, rows }: { title: string; rows: [string, Bucket][] })
       <h3 className="text-sm font-semibold text-text">{title}</h3>
       <table className="mt-3 w-full text-sm">
         <thead className="text-left text-xs text-muted">
-          <tr><th className="pb-2 font-medium">&nbsp;</th><th className="pb-2 text-right font-medium">Calls</th><th className="pb-2 text-right font-medium">Won</th><th className="pb-2 text-right font-medium">ROI</th></tr>
+          <tr><th className="pb-2 font-medium">&nbsp;</th><th className="pb-2 text-right font-medium">Calls</th><th className="pb-2 text-right font-medium">Won</th></tr>
         </thead>
         <tbody className="tabular-nums">
           {rows.length ? rows.map(([k, b]) => (
@@ -123,9 +134,8 @@ function Breakdown({ title, rows }: { title: string; rows: [string, Bucket][] })
               <td className="py-2 text-text">{k}</td>
               <td className="py-2 text-right text-muted">{b.n}</td>
               <td className="py-2 text-right text-text">{b.n ? `${b.winRate.toFixed(1)}%` : '—'}</td>
-              <td className={cn('py-2 text-right', b.roiPct > 0 ? 'text-accent-bright' : b.roiPct < 0 ? 'text-down' : 'text-muted')}>{b.n ? signedPct(b.roiPct) : '—'}</td>
             </tr>
-          )) : <tr><td colSpan={4} className="py-2 text-muted">No settled calls yet.</td></tr>}
+          )) : <tr><td colSpan={3} className="py-2 text-muted">No settled calls yet.</td></tr>}
         </tbody>
       </table>
     </Card>
@@ -145,7 +155,7 @@ function Filters({ sp, models }: { sp: Record<string, string | string[] | undefi
       </label>
       <label className="flex flex-col gap-1 text-xs text-muted">Grade
         <select name="grade" defaultValue={v('grade')} className={selectCls}>
-          <option value="">All</option><option value="A+">A+</option><option value="A">A</option><option value="B">B</option>
+          <option value="">All</option><option value="A+">A+</option>
         </select>
       </label>
       <label className="flex flex-col gap-1 text-xs text-muted">Model
@@ -188,7 +198,7 @@ function CallsTable({ rows, filtered }: { rows: PublicCall[]; filtered: boolean 
           <tr>
             <th className={th}>Time (UTC)</th><th className={th}>Market</th><th className={th}>Call</th><th className={th}>Grade</th>
             <th className={cn(th, 'text-right')}>Win chance</th><th className={cn(th, 'text-right')}>Worth it to</th>
-            <th className={cn(th, 'text-right')}>Entry (10 s)</th><th className={th}>Result</th><th className={cn(th, 'text-right')}>P&amp;L</th>
+            <th className={cn(th, 'text-right')}>Entry (10 s)</th><th className={th}>Result</th>
           </tr>
         </thead>
         <tbody className="tabular-nums">
@@ -208,7 +218,6 @@ function CallsTable({ rows, filtered }: { rows: PublicCall[]; filtered: boolean 
               <td className={cn(td, 'text-right text-muted')}>{cents(c.maxPrice)}</td>
               <td className={cn(td, 'text-right', c.entryFill === null ? 'text-muted' : 'text-text')}>{cents(c.entryFill)}</td>
               <td className={td}><Outcome c={c} /></td>
-              <td className={cn(td, 'text-right', (c.pnlUsd ?? 0) > 0 ? 'text-accent-bright' : (c.pnlUsd ?? 0) < 0 ? 'text-down' : 'text-muted')}>{usd(c.pnlUsd)}</td>
             </tr>
           ))}
         </tbody>

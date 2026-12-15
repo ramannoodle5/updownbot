@@ -56,7 +56,8 @@ export interface TodayRow {
   public: boolean;
 }
 
-export type TodayStats = Record<'A+' | 'A' | 'B', { wins: number; settled: number }>;
+/** Only A+ calls are made and shown; older A/B rows are ignored. */
+export type TodayStats = Record<'A+', { wins: number; settled: number }>;
 
 /** Server rows plus results that arrived live, once per call (a live outcome wins). */
 export function mergeTodayRows(server: readonly TodayRow[], live: readonly ResultSummary[]): TodayRow[] {
@@ -65,12 +66,15 @@ export function mergeTodayRows(server: readonly TodayRow[], live: readonly Resul
   return [...byId.values()];
 }
 
-/** Today's (UTC) public calls: wins / settled per grade, VOID and pending excluded. */
-export function todayStats(rows: readonly TodayRow[], nowSec: number): TodayStats {
+/**
+ * Today's (UTC) calls: wins / settled per grade, VOID and pending excluded. Public calls by
+ * default; with `practice` (admins in paper mode), the paper calls (public = false) instead.
+ */
+export function todayStats(rows: readonly TodayRow[], nowSec: number, practice = false): TodayStats {
   const dayStart = nowSec - (((nowSec % 86_400) + 86_400) % 86_400);
-  const s: TodayStats = { 'A+': { wins: 0, settled: 0 }, A: { wins: 0, settled: 0 }, B: { wins: 0, settled: 0 } };
+  const s: TodayStats = { 'A+': { wins: 0, settled: 0 } };
   for (const r of rows) {
-    if (!r.public || r.publishedSec < dayStart || r.publishedSec > nowSec) continue;
+    if (r.public === practice || r.publishedSec < dayStart || r.publishedSec > nowSec) continue;
     if (r.outcome !== 'WIN' && r.outcome !== 'LOSS') continue;
     const g = s[r.grade as keyof TodayStats];
     if (!g) continue;
@@ -80,25 +84,17 @@ export function todayStats(rows: readonly TodayRow[], nowSec: number): TodayStat
   return s;
 }
 
-/** "A+ 9/11 · A 14/20 · B 6/10". */
+/** "A+ 9/11". */
 export function formatTodayStats(s: TodayStats): string {
-  return (['A+', 'A', 'B'] as const).map((g) => `${g} ${s[g].wins}/${s[g].settled}`).join(' · ');
+  return `A+ ${s['A+'].wins}/${s['A+'].settled}`;
 }
 
-/** A settled result stays in the panel this long after it arrives, then the next window takes over. */
-export const SETTLED_SHOW_MS = 10_000;
-/** A closed window's call waits in the panel for its result at most this long. */
-export const SETTLING_MAX_SEC = 600;
-
 /**
- * The one call the panel is about, if any:
- * - `active`: this market's call for its current window (open). Nothing else may show while it is.
- * - `settling`: the latest call's window has closed and its result has not arrived yet.
- * - `settled`: its result arrived live less than SETTLED_SHOW_MS ago.
- * Otherwise null: there is no call to show and the panel says so.
- * `nowMs` 0 means no clock yet (first render): only the current window's call counts.
+ * The one call the panel is about: this market's call for its current window, while that window is
+ * open. Once the window closes the panel goes straight back to the live lean for the new window (the
+ * result shows in Recent when it arrives). `nowMs` 0 means no clock yet (first render).
  */
-export type CallSlot = { state: 'active' | 'settling' | 'settled'; call: CallState };
+export type CallSlot = { state: 'active'; call: CallState };
 
 export function callSlot(calls: readonly CallState[], kind: MarketKind, window: MarketWindow | null, nowMs: number): CallSlot | null {
   let latest: CallState | null = null;
@@ -107,10 +103,5 @@ export function callSlot(calls: readonly CallState[], kind: MarketKind, window: 
   }
   if (!latest) return null;
   const w = latest.call.window;
-  const nowSec = nowMs / 1000;
-  if (window?.slug === w.slug && (nowMs === 0 || nowSec < w.end)) return { state: 'active', call: latest };
-  if (nowMs === 0) return null;
-  if (latest.outcome === null) return nowSec - w.end < SETTLING_MAX_SEC ? { state: 'settling', call: latest } : null;
-  const at = latest.outcomeMs;
-  return at !== undefined && nowMs - at >= 0 && nowMs - at < SETTLED_SHOW_MS ? { state: 'settled', call: latest } : null;
+  return window?.slug === w.slug && (nowMs === 0 || nowMs / 1000 < w.end) ? { state: 'active', call: latest } : null;
 }

@@ -7,7 +7,7 @@ import { Dashboard } from '../../components/dash/Dashboard';
 import { SetupNotice } from '../../components/SetupNotice';
 import { Card } from '../../components/ui/Card';
 import { Disclaimer } from '../../components/ui/Disclaimer';
-import { appAccess } from '../../lib/access';
+import { appAccess, practiceView } from '../../lib/access';
 import { getViewer } from '../../lib/auth';
 import type { TodayRow } from '../../lib/dash';
 import { getDb } from '../../lib/db/client';
@@ -33,11 +33,11 @@ export default function AppPage({ searchParams }: { searchParams: SP }) {
   );
 }
 
-async function today(): Promise<TodayRow[]> {
+async function today(practice: boolean): Promise<TodayRow[]> {
   const db = getDb();
   if (!db) return [];
   try {
-    return await todayPublicResults(db, new Date());
+    return await todayPublicResults(db, new Date(), practice ? 'practice' : 'public');
   } catch (err) {
     console.error('dashboard: today stats query failed', err);
     return [];
@@ -64,7 +64,7 @@ async function AppGate({ searchParams }: { searchParams: SP }) {
       isAdmin={viewer.isAdmin}
       paper={!publicMode()}
       local={!!viewer.local}
-      today={await today()}
+      today={await today(practiceView(viewer, publicMode()))}
     />
   );
 }

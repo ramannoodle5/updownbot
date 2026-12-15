@@ -1,5 +1,5 @@
 import type { PublicCall } from './queries/public';
-import { cents, marketLabel, usd, utc } from './format';
+import { cents, marketLabel, utc } from './format';
 
 const RESULT_MARK = { WIN: '✅', LOSS: '❌' } as const;
 
@@ -17,7 +17,6 @@ export function cardText(c: PublicCall) {
     result: `Entry ${cents(entry)} → ${outcome}${mark}`,
     entry: cents(entry),
     outcome,
-    pnl: c.pnlUsd === null ? null : `${usd(c.pnlUsd)} on a $100 stake`,
     time: utc(c.publishedAt),
   };
 }

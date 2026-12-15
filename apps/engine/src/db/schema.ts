@@ -38,9 +38,22 @@ export const callouts = pgTable('callouts', {
   public: boolean('public').notNull(),
 }, (t) => [index('callouts_published_at_idx').on(t.publishedAt), index('callouts_pending_idx').on(t.windowEnd)]);
 
+/**
+ * Polymarket's own numbers for a settled window (`eventMetadata` of its Up/Down event): the official
+ * price to beat and final price (Chainlink's 60 s BTC/USD TWAP at the start and the end), which
+ * decide the result. Written once at settlement; callouts keep the price shown when the call was made.
+ */
+export const marketSettlements = pgTable('market_settlements', {
+  slug: text('slug').primaryKey(),
+  priceToBeat: doublePrecision('price_to_beat').notNull(),
+  finalPrice: doublePrecision('final_price').notNull(),
+  recordedAt: ts('recorded_at').notNull().defaultNow(),
+});
+
 export const calloutEvents = pgTable('callout_events', {
   id: serial('id').primaryKey(),
   calloutId: text('callout_id').notNull(),
+  /** Only LOCK_IN is written now; WARNING rows are history (the warning was removed 2026-12-14). */
   type: text('type').$type<'WARNING' | 'LOCK_IN'>().notNull(),
   at: ts('at').notNull(),
   value: doublePrecision('value').notNull(),

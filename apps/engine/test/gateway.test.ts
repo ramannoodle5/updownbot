@@ -76,7 +76,7 @@ function setup(opts: {
   const resultQueries: unknown[] = [];
   const known = new Map<string, { publishedSec: number; public: boolean }>();
   const activeCall = call(w5.slug, NOW - 50);
-  const activeCalls: ActiveCall[] = [{ call: activeCall, public: true, events: [{ type: 'WARNING', value: 0.42, ts: NOW - 20 }] }];
+  const activeCalls: ActiveCall[] = [{ call: activeCall, public: true, events: [{ type: 'LOCK_IN', value: 0.92, ts: NOW - 20 }] }];
   const health = { healthy: true };
   gw = new Gateway({
     bus,
@@ -158,12 +158,12 @@ describe('Gateway (paid only: no free tier, no delayed feed)', () => {
     const snap = await pro.waitFor('snapshot');
     expect(snap.windows.map((w) => w.window.kind)).toEqual(['5m', '15m']);
     expect(snap.windows[0]!.priceToBeat).toBe(100_000);
-    expect(snap.calls).toEqual([{ call: s.activeCall, public: true, events: [{ type: 'WARNING', value: 0.42, ts: NOW - 20 }] }]);
+    expect(snap.calls).toEqual([{ call: s.activeCall, public: true, events: [{ type: 'LOCK_IN', value: 0.92, ts: NOW - 20 }] }]);
     expect(snap.healthy).toBe(true);
     expect(snap.bars1s).toHaveLength(900);
     expect(snap.bars1m).toHaveLength(300);
     expect(snap.results.map((r) => r.id)).toEqual(['old-win']);
-    expect(s.resultQueries.at(-1)).toEqual({ limit: 20, publicOnly: true });
+    expect(s.resultQueries.slice(-2)).toEqual([{ limit: 25, publicOnly: true, kind: '5m' }, { limit: 25, publicOnly: true, kind: '15m' }]);
   });
 
   it('a signed-in user without Pro gets {t:plan, plan:none} and is closed with 4402', async () => {
@@ -204,7 +204,7 @@ describe('Gateway (paid only: no free tier, no delayed feed)', () => {
     const c = call('c1', NOW);
     s.bus.publish({ t: 'callout', call: c, public: true });
     s.bus.publish({ t: 'scan', kind: '5m', agree: 20, total: 31, direction: 'UP', grade: 'A', askUp: 0.55, askDown: 0.47 });
-    s.bus.publish({ t: 'event', callId: 'c1', type: 'WARNING', value: 0.4 });
+    s.bus.publish({ t: 'event', callId: 'c1', type: 'LOCK_IN', value: 0.92 });
     s.bus.publish({ t: 'bar', kind: '1s', bar: bar(NOW) });
     s.bus.publish({ t: 'result', callId: 'c1', outcome: 'WIN' });
     await s.settle(pro);
@@ -233,7 +233,7 @@ describe('Gateway (paid only: no free tier, no delayed feed)', () => {
     expect(pro.of('result')).toEqual([]);
     // Admin snapshots ask for every result, public or not.
     await s.connect(await token(ADMIN));
-    expect(s.resultQueries.at(-1)).toEqual({ limit: 20, publicOnly: false });
+    expect(s.resultQueries.slice(-2)).toEqual([{ limit: 25, publicOnly: false, kind: '5m' }, { limit: 25, publicOnly: false, kind: '15m' }]);
   });
 
   it('result for a call published before this process started is gated via the database', async () => {

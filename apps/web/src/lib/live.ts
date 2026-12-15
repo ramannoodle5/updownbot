@@ -28,7 +28,7 @@ export interface CallState {
 
 export interface LiveEvent {
   callId: string;
-  type: 'WARNING' | 'LOCK_IN';
+  type: 'LOCK_IN';
   value: number;
 }
 
@@ -56,7 +56,8 @@ export const BARS_1S_CAP = 900;
 export const BARS_15S_CAP = 240;
 export const BARS_1M_CAP = 360;
 const CALLS_CAP = 60;
-const RESULTS_CAP = 50;
+/** Settled results kept per market (the dashboard's "Recent" row shows 25). */
+export const RESULTS_PER_MARKET = 25;
 const EVENTS_CAP = 100;
 
 export const initialLive: LiveState = {
@@ -104,7 +105,25 @@ function addEvents(have: LiveEvent[], more: LiveEvent[]): LiveEvent[] {
 
 function addResult(results: ResultSummary[], r: ResultSummary): ResultSummary[] {
   const rest = results.filter((x) => x.id !== r.id);
-  return [r, ...rest].sort((a, b) => b.publishedSec - a.publishedSec).slice(0, RESULTS_CAP);
+  const count: Record<string, number> = {};
+  return [r, ...rest]
+    .sort((a, b) => b.publishedSec - a.publishedSec)
+    .filter((x) => (count[x.kind] = (count[x.kind] ?? 0) + 1) <= RESULTS_PER_MARKET);
+}
+
+/**
+ * Calls show Polymarket's official price to beat once it is out (about 45 s into the window): a call
+ * made earlier recorded the estimate, but the market settles on the official number.
+ */
+function withOfficialStrike(calls: CallState[], windows: LiveState['windows']): CallState[] {
+  let changed = false;
+  const out = calls.map((c) => {
+    const w = windows[c.call.window.kind];
+    if (!w || w.window.slug !== c.call.window.slug || w.priceToBeatEst || w.priceToBeat === null || w.priceToBeat === c.call.priceToBeat) return c;
+    changed = true;
+    return { ...c, call: { ...c.call, priceToBeat: w.priceToBeat } };
+  });
+  return changed ? out : calls;
 }
 
 export function reduceLive(s: LiveState, msg: LiveAction): LiveState {
@@ -123,7 +142,7 @@ export function reduceLive(s: LiveState, msg: LiveAction): LiveState {
         ...s,
         ready: true,
         windows,
-        calls,
+        calls: withOfficialStrike(calls, windows),
         results: msg.results,
         events: addEvents(s.events.filter((e) => ids.has(e.callId)), sent),
         scan: {},
@@ -151,10 +170,8 @@ export function reduceLive(s: LiveState, msg: LiveAction): LiveState {
     case 'window': {
       const cur = s.windows[msg.window.kind];
       if (cur && msg.window.start < cur.window.start) return s; // late message for an old window
-      return {
-        ...s,
-        windows: { ...s.windows, [msg.window.kind]: { window: msg.window, priceToBeat: msg.priceToBeat, priceToBeatEst: msg.priceToBeatEst } },
-      };
+      const windows = { ...s.windows, [msg.window.kind]: { window: msg.window, priceToBeat: msg.priceToBeat, priceToBeatEst: msg.priceToBeatEst } };
+      return { ...s, windows, calls: withOfficialStrike(s.calls, windows) };
     }
     case 'scan':
       return { ...s, scan: { ...s.scan, [msg.kind]: msg } };
@@ -163,7 +180,7 @@ export function reduceLive(s: LiveState, msg: LiveAction): LiveState {
       const known = s.results.find((r) => r.id === msg.call.id)?.outcome ?? null;
       const calls = [...s.calls, { call: msg.call, public: msg.public, outcome: known }]
         .sort((a, b) => a.call.publishedSec - b.call.publishedSec);
-      return { ...s, calls: tail(calls, CALLS_CAP) };
+      return { ...s, calls: withOfficialStrike(tail(calls, CALLS_CAP), s.windows) };
     }
     case 'event': {
       const e = { callId: msg.callId, type: msg.type, value: msg.value };

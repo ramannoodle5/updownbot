@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
-  getPublicCall, listDailyHashes, listPublicCalls, publicStatRows, recentPublicCalls, toPublicCall,
+  getPublicCall, listDailyHashes, listPublicCalls, publicStatRows, recentPublicCalls, todayPublicResults, toPublicCall,
 } from '../src/lib/queries/public';
-import { dailyHashes, scalpResults } from '../src/lib/db/schema';
+import { dailyHashes, marketSettlements, scalpResults } from '../src/lib/db/schema';
 import { callRow, insertCalls } from './helpers/calls';
 
 describe('toPublicCall', () => {
@@ -23,8 +23,11 @@ describe.skipIf(!process.env.DATABASE_URL)('public data module (db)', () => {
     ctx = await (await import('./helpers/tempDb')).createTempDb(process.env.DATABASE_URL!);
     await insertCalls(ctx.db, [
       callRow({ id: 'p1', publishedAt: hoursAgo(5), grade: 'A+', kind: '5m', modelVersion: 'v1' }),
-      callRow({ id: 'p2', publishedAt: hoursAgo(4), grade: 'A', kind: '15m', modelVersion: 'v2', outcome: 'LOSS', pnlUsd: -100 }),
-      callRow({ id: 'p3', publishedAt: hoursAgo(3), grade: 'B', kind: '5m', modelVersion: 'v2', outcome: null, pnlUsd: null }),
+      callRow({ id: 'p2', publishedAt: hoursAgo(4), grade: 'A+', kind: '15m', modelVersion: 'v2', outcome: 'LOSS', pnlUsd: -100 }),
+      callRow({ id: 'p3', publishedAt: hoursAgo(3), grade: 'A+', kind: '5m', modelVersion: 'v2', outcome: null, pnlUsd: null }),
+      // Old settled public A and B calls still sit in the database but never reach any page.
+      callRow({ id: 'old-a', publishedAt: hoursAgo(4.2), grade: 'A', kind: '15m', modelVersion: 'v2' }),
+      callRow({ id: 'old-b', publishedAt: hoursAgo(3.5), grade: 'B', kind: '5m', modelVersion: 'v2' }),
       callRow({ id: 'void', publishedAt: hoursAgo(2), outcome: 'VOID', pnlUsd: 0 }),
       callRow({ id: 'paper', publishedAt: hoursAgo(1), public: false }),
       callRow({ id: 'fresh', publishedAt: new Date(now.getTime() - 60_000) }), // window still open
@@ -51,12 +54,25 @@ describe.skipIf(!process.env.DATABASE_URL)('public data module (db)', () => {
     expect((await getPublicCall(ctx.db, 'just-settled', now))?.id).toBe('just-settled'); // no 15-minute delay
   });
 
+  it("carries Polymarket's official price to beat and final price once recorded (null before)", async () => {
+    const p1 = (await getPublicCall(ctx.db, 'p1', now))!;
+    expect(p1).toMatchObject({ officialPriceToBeat: null, finalPrice: null });
+    await ctx.db.insert(marketSettlements).values({ slug: p1.slug, priceToBeat: 45_440.5, finalPrice: 45_520.27 });
+    expect(await getPublicCall(ctx.db, 'p1', now)).toMatchObject({ officialPriceToBeat: 45_440.5, finalPrice: 45_520.27, priceToBeat: p1.priceToBeat });
+    const listed = (await listPublicCalls(ctx.db, {}, { page: 1, pageSize: 50 }, now)).rows.find((r) => r.id === 'p1');
+    expect(listed).toMatchObject({ officialPriceToBeat: 45_440.5, finalPrice: 45_520.27 });
+    await ctx.db.delete(marketSettlements);
+  });
+
   it('listPublicCalls: newest first, settled public calls only, with filters and paging', async () => {
     const all = await listPublicCalls(ctx.db, {}, { page: 1, pageSize: 50 }, now);
     expect(all.rows.map((r) => r.id)).toEqual(['just-settled', 'void', 'p2', 'p1']);
     expect(all.total).toBe(4);
     expect((await listPublicCalls(ctx.db, { kind: '15m' }, { page: 1, pageSize: 50 }, now)).rows.map((r) => r.id)).toEqual(['p2']);
-    expect((await listPublicCalls(ctx.db, { grade: 'B' }, { page: 1, pageSize: 50 }, now)).rows).toEqual([]);
+    expect((await listPublicCalls(ctx.db, { grade: 'A+' }, { page: 1, pageSize: 50 }, now)).total).toBe(4);
+    for (const grade of ['A', 'B'] as unknown as 'A+'[]) {
+      expect((await listPublicCalls(ctx.db, { grade }, { page: 1, pageSize: 50 }, now)).rows).toEqual([]); // old grades are never shown
+    }
     expect((await listPublicCalls(ctx.db, { model: 'v2' }, { page: 1, pageSize: 50 }, now)).total).toBe(1);
     expect((await listPublicCalls(ctx.db, { from: hoursAgo(4.5), to: hoursAgo(1.5) }, { page: 1, pageSize: 50 }, now))
       .rows.map((r) => r.id)).toEqual(['void', 'p2']);
@@ -73,6 +89,27 @@ describe.skipIf(!process.env.DATABASE_URL)('public data module (db)', () => {
 
   it('recentPublicCalls returns settled public calls only', async () => {
     expect((await recentPublicCalls(ctx.db, 10, now)).map((r) => r.id)).toEqual(['just-settled', 'void', 'p2', 'p1']);
+  });
+
+  it('practice scope: only settled paper calls (public = false) whose window has ended', async () => {
+    expect((await getPublicCall(ctx.db, 'paper', now, 'practice'))?.id).toBe('paper');
+    expect(await getPublicCall(ctx.db, 'p1', now, 'practice')).toBeNull();
+    const list = await listPublicCalls(ctx.db, {}, { page: 1, pageSize: 50 }, now, 'practice');
+    expect(list.rows.map((r) => r.id)).toEqual(['paper']);
+    expect(list.total).toBe(1);
+    const stats = await publicStatRows(ctx.db, now, 'practice');
+    expect(stats).toHaveLength(1);
+    expect(stats[0]!.public).toBe(true); // "on the record this view shows", so summarize counts it
+  });
+
+  it('todayPublicResults keeps the scopes apart', async () => {
+    const pub = await todayPublicResults(ctx.db, now);
+    const prac = await todayPublicResults(ctx.db, now, 'practice');
+    expect(pub.some((r) => r.id === 'paper')).toBe(false);
+    expect(pub.every((r) => r.public)).toBe(true);
+    const dayStart = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+    expect(prac.map((r) => r.id)).toEqual(hoursAgo(1).getTime() >= dayStart ? ['paper'] : []); // 'paper' is the only paper call
+    expect(prac.every((r) => !r.public)).toBe(true);
   });
 
   it('listDailyHashes newest first', async () => {

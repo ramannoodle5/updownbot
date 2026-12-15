@@ -109,10 +109,10 @@ function Hero() {
           </Badge>
           <h1 className="mt-6 text-4xl font-bold leading-[1.05] tracking-tight text-text sm:text-6xl">
             BTC Up/Down callouts for Polymarket,{' '}
-            <span className="text-gradient">graded A+ to B</span>
+            <span className="text-gradient">A+ calls only</span>
           </h1>
           <p className="mt-6 max-w-xl text-lg leading-relaxed text-muted">
-            DexUp watches real buying and selling across the biggest Bitcoin exchanges, grades each call, and only
+            DexUp watches real buying and selling across the biggest Bitcoin exchanges, calls only its strongest setups, and only
             posts it when Polymarket’s price is worth paying.
           </p>
           <div className="mt-8 flex flex-wrap gap-3">
@@ -237,12 +237,12 @@ const FAQ = [
     a: 'DexUp only posts when the read is strong enough and the price is low enough to be worth paying. It also stays quiet when exchange data is delayed or Polymarket prices cannot be read. No call is better than a bad one.',
   },
   {
-    q: 'What do the grades mean?',
-    a: 'A+, A and B each stand for a win rate band measured on past windows: about 70%+ for A+, 64–70% for A and 58–64% for B. The track record shows how each grade is really doing.',
+    q: 'Why only A+ calls?',
+    a: 'DexUp only posts its strongest setups. On 5-min markets that is a sharp one-minute burst at 0:30 into the window; on 15-min markets it is a very sure read in the first minute. Both won over 75% on past windows, and the track record shows how they are really doing.',
   },
   {
     q: 'Will a call ever switch sides?',
-    a: 'No. There is one call per window and it is never flipped or withdrawn. If the signals turn hard against a call, you see a warning so you can choose to sell early, but the call is still graded on the final result.',
+    a: 'No. There is one call per window and it is never flipped or withdrawn. Each call shows where to buy and holds to the window’s close: on past calls, holding paid more than selling early.',
   },
   {
     q: 'Does DexUp trade for me?',

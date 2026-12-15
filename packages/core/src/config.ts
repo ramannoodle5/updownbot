@@ -1,9 +1,23 @@
+import type { BurstRule } from './burst';
 import type { FeeModel, ScalpRule } from './types';
 
 export interface GradeRule {
   minP: number;
   minAgree: number;
 }
+
+/** The 15m call: the model, only when very sure and early (chosen 2026-12-15, apps/backtest/src/frontier.ts). */
+export interface ModelCallRule {
+  type: 'model';
+  minP: number;
+  /** Share of indicators agreeing (agree / total). */
+  minAgree: number;
+  /** Latest second into the window a call may be made. */
+  latestSec: number;
+}
+
+/** 'grades': the model graded A+/A/B by the grade tables (the backtest and engine tests use it). */
+export type CallRule = BurstRule | ModelCallRule | 'grades';
 
 const config = {
   minEdge: 0.04,
@@ -13,7 +27,6 @@ const config = {
   pClamp: { lo: 0.02, hi: 0.98 },
   earliestSec: 5,
   cutoffSec: { '5m': 60, '15m': 180 } as const,
-  warnBelowP: 0.45,
   /** Minimum spacing between HIDDEN admin-log events per window. */
   hiddenEverySec: 30,
   lockInBid: 0.9,
@@ -53,6 +66,17 @@ const config = {
     },
   } as Partial<Record<'5m' | '15m', Record<'A+' | 'A' | 'B', GradeRule>>>,
   minEdgeByKind: { '5m': 0.03, '15m': 0.04 } as Partial<Record<'5m' | '15m', number>>,
+  /**
+   * What makes a call, per market. Only these calls are published, all graded A+ (the grade tables
+   * above still grade the model's live read for scans and the admin log). Chosen 2026-12-15 on
+   * Polymarket's real results with the bot's measured fill cost (+9.4¢ over the price history):
+   *   5m  burst >= 2 normal minutes at 0:30: 83% win, ~15/day, entry ~69¢, +20% per $1 (turns.ts)
+   *   15m model p >= 0.78, agree >= 65%, by 1:00: 76% win, ~10/day, entry ~70¢, +8% per $1 (frontier.ts)
+   */
+  callRules: {
+    '5m': { type: 'burst', atSec: 30, lateSec: 10, minZ: 2, sigmaMinutes: 30, winRate: 0.83, version: 'burst-z2' },
+    '15m': { type: 'model', minP: 0.78, minAgree: 0.65, latestSec: 60 },
+  } as Record<'5m' | '15m', CallRule>,
   /** Below this win probability a call is graded D (logged, never shown). */
   dCutoffP: 0.52,
   /** Minimum |vote| for an indicator to count as agreeing. */

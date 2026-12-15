@@ -1,0 +1,14 @@
+[
+  {
+    "id": "1558013",
+    "slug": "btc-updown-5m-1797301200",
+    "title": "Bitcoin Up or Down - December 14, 9:20PM-9:25PM ET",
+    "startDate": "2026-12-14T02:20:11Z",
+    "endDate": "2026-12-15T02:25:00Z",
+    "closed": true,
+    "eventMetadata": {
+      "finalPrice": 45520.27096267316,
+      "priceToBeat": 45440.496547377894
+    }
+  }
+]

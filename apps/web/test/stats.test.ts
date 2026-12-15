@@ -6,28 +6,28 @@ const OLD = new Date('2027-01-15T10:00:00Z');
 
 function row(over: Partial<StatRow> = {}): StatRow {
   return {
-    public: true, outcome: 'WIN', pnlUsd: 80, grade: 'A', kind: '5m', modelVersion: 'v1', publishedAt: OLD, ...over,
+    public: true, outcome: 'WIN', pnlUsd: 80, grade: 'A+', kind: '5m', modelVersion: 'v1', publishedAt: OLD, ...over,
   };
 }
 
 describe('summarize', () => {
   it('summarize excludes VOID and pending', () => {
     const s = summarize([row(), row({ outcome: 'VOID', pnlUsd: 0 }), row({ outcome: null, pnlUsd: null })]);
-    expect(s.byGrade.A.n).toBe(1);
+    expect(s.byGrade['A+'].n).toBe(1);
     expect(s.all.n).toBe(1);
   });
 
   it('winRate 2/3 = 66.7', () => {
     const s = summarize([row(), row(), row({ outcome: 'LOSS', pnlUsd: -100 })]);
-    expect(s.byGrade.A).toMatchObject({ n: 3, wins: 2, winRate: 66.7 });
+    expect(s.byGrade['A+']).toMatchObject({ n: 3, wins: 2, winRate: 66.7 });
   });
 
   it('roi computed from pnl', () => {
     // $100 stakes: +80 +60 −100 = +40 on $300 staked → +13.3%
     const s = summarize([row({ pnlUsd: 80 }), row({ pnlUsd: 60 }), row({ outcome: 'LOSS', pnlUsd: -100 })]);
-    expect(s.byGrade.A.roiPct).toBe(13.3);
+    expect(s.byGrade['A+'].roiPct).toBe(13.3);
     const loss = summarize([row({ outcome: 'LOSS', pnlUsd: -100 })]);
-    expect(loss.byGrade.A.roiPct).toBe(-100);
+    expect(loss.byGrade['A+'].roiPct).toBe(-100);
   });
 
   it('non-public rows excluded', () => {
@@ -48,12 +48,13 @@ describe('summarize', () => {
       row({ grade: 'C' }),
     ]);
     expect(s.byGrade['A+']).toMatchObject({ n: 1, wins: 1 });
-    expect(s.byGrade.B).toMatchObject({ n: 1, wins: 0, winRate: 0 });
-    expect(s.byGrade.A.n).toBe(0);
+    const byGrade = s.byGrade as Record<string, { n: number } | undefined>;
+    expect(byGrade.A?.n ?? 0).toBe(0); // old A and B rows never count
+    expect(byGrade.B?.n ?? 0).toBe(0);
     expect(s.byKind['15m']!.n).toBe(1);
-    expect(s.byKind['5m']!.n).toBe(1);
-    expect(Object.keys(s.byModel).sort()).toEqual(['v1', 'v2']);
-    expect(s.all.n).toBe(2);
+    expect(s.byKind['5m']!.n).toBe(0);
+    expect(Object.keys(s.byModel).sort()).toEqual(['v2']);
+    expect(s.all.n).toBe(1);
   });
 
   it('empty buckets are zeros, not NaN', () => {
@@ -63,7 +64,7 @@ describe('summarize', () => {
 
   it('ROI uses only calls with a 10 s fill (pnl not null); win rate still uses every WIN/LOSS', () => {
     const s = summarize([row({ pnlUsd: 80 }), row({ pnlUsd: null }), row({ outcome: 'LOSS', pnlUsd: -100 })]);
-    expect(s.byGrade.A).toEqual({ n: 3, wins: 2, winRate: 66.7, roiPct: -10, missingPnl: 1 });
+    expect(s.byGrade['A+']).toEqual({ n: 3, wins: 2, winRate: 66.7, roiPct: -10, missingPnl: 1 });
     expect(s.all.missingPnl).toBe(1);
     const none = summarize([row({ pnlUsd: null })]);
     expect(none.all).toEqual({ n: 1, wins: 1, winRate: 100, roiPct: 0, missingPnl: 1 });

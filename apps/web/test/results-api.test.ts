@@ -19,7 +19,8 @@ describe('parseResultsQuery', () => {
   });
 
   it('accepts a plain record (page searchParams)', () => {
-    expect(parseResultsQuery({ grade: 'B', market: ['5m', '15m'] }).filters).toEqual({ grade: 'B', kind: '5m' });
+    expect(parseResultsQuery({ grade: 'A+', market: ['5m', '15m'] }).filters).toEqual({ grade: 'A+', kind: '5m' });
+    expect(parseResultsQuery({ grade: 'B', market: '5m' }).filters).toEqual({ kind: '5m' }); // only A+ is a valid grade filter
   });
 });
 
@@ -66,7 +67,9 @@ describe.skipIf(!process.env.DATABASE_URL)('results API (db)', () => {
     ctx = await (await import('./helpers/tempDb')).createTempDb(process.env.DATABASE_URL!);
     await insertCalls(ctx.db, [
       callRow({ id: 'pub-win' }),
-      callRow({ id: 'pub-loss', outcome: 'LOSS', pnlUsd: -100, grade: 'B' }),
+      callRow({ id: 'pub-loss', outcome: 'LOSS', pnlUsd: -100, kind: '15m' }),
+      callRow({ id: 'old-a', grade: 'A' }),
+      callRow({ id: 'old-b', grade: 'B', outcome: 'LOSS', pnlUsd: -100 }),
       callRow({ id: 'paper', public: false }),
       callRow({ id: 'fresh', publishedAt: new Date(Date.now() - 60_000) }),
     ]);
@@ -95,8 +98,11 @@ describe.skipIf(!process.env.DATABASE_URL)('results API (db)', () => {
 
   it('GET /api/results applies filters', async () => {
     const { GET } = await import('../src/app/api/results/route');
-    const body = await (await GET(new Request('http://x/api/results?grade=B'))).json();
-    expect(body.rows.map((r: { id: string }) => r.id)).toEqual(['pub-loss']);
+    const ids = async (qs: string) =>
+      ((await (await GET(new Request(`http://x/api/results${qs}`))).json()).rows as { id: string }[]).map((r) => r.id);
+    expect(await ids('?market=15m')).toEqual(['pub-loss']);
+    expect(await ids('?grade=A%2B&market=5m')).toEqual(['pub-win']);
+    expect((await ids('?grade=B')).sort()).toEqual(['pub-loss', 'pub-win']); // B is no filter: old A and B rows never show
   });
 
   it('GET /api/results/csv downloads the same public rows', async () => {

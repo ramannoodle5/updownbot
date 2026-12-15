@@ -32,7 +32,7 @@ export type LiveMessage =
     }
   /** `public` is false in paper mode (PUBLIC_MODE != 'true'): admins only. */
   | { t: 'callout'; call: PublishedCall; public: boolean }
-  | { t: 'event'; callId: string; type: 'WARNING' | 'LOCK_IN'; value: number }
+  | { t: 'event'; callId: string; type: 'LOCK_IN'; value: number }
   /** `summary` (from the resolver) lets a browser list a result whose call it never saw. */
   | { t: 'result'; callId: string; outcome: 'WIN' | 'LOSS' | 'VOID'; summary?: ResultSummary }
   | { t: 'health'; healthy: boolean };
@@ -43,9 +43,9 @@ export interface WindowInfo {
   priceToBeatEst: boolean;
 }
 
-/** A warning or lock-in nudge already sent for a call (`ts` in unix seconds). */
+/** A lock-in nudge already sent for a call (`ts` in unix seconds). */
 export interface SentEvent {
-  type: 'WARNING' | 'LOCK_IN';
+  type: 'LOCK_IN';
   value: number;
   ts: number;
 }

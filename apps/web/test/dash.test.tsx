@@ -4,7 +4,7 @@ import { cleanup, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ResultSummary } from '../../engine/src/bus.ts';
 import { AgreementMeter } from '../src/components/dash/AgreementMeter';
-import { CalloutPanel, CallStrip, SettledPanel } from '../src/components/dash/CalloutPanel';
+import { CalloutPanel, CallStrip, payoutOf10 } from '../src/components/dash/CalloutPanel';
 import { IndicatorDrawer } from '../src/components/dash/IndicatorDrawer';
 import { MarketTabs } from '../src/components/dash/MarketTabs';
 import { RecentResults } from '../src/components/dash/RecentResults';
@@ -12,7 +12,7 @@ import { ConnectingPanel, EndedPanel, ScanningPanel } from '../src/components/da
 import { TodayStats } from '../src/components/dash/TodayStats';
 import { localTime } from '../src/lib/callCopy';
 import {
-  askFor, callSlot, centsFloor, formatTodayStats, liveDot, mergeTodayRows, panelMode, priceOk, SETTLED_SHOW_MS, SETTLING_MAX_SEC, todayStats,
+  askFor, callSlot, centsFloor, formatTodayStats, liveDot, mergeTodayRows, panelMode, priceOk, todayStats,
   type TodayRow,
 } from '../src/lib/dash';
 import type { CallState } from '../src/lib/live';
@@ -69,11 +69,13 @@ describe('CalloutPanel: an active call is big and unmistakable', () => {
     expect(screen.getByTestId('call-sentence').textContent).toBe(`Bitcoin finishes BELOW $47,269.12 at ${localTime(w5.end)}`);
   });
 
-  it('then grade, win chance, worth it up to, and the live Polymarket price with a check icon', () => {
+  it('then grade, win chance, and ENTRY: buy the side at the live Polymarket price with a check icon', () => {
     render(<CalloutPanel active={active()} events={[]} ask={0.55} />);
     expect(screen.getByLabelText('Grade A+')).toBeTruthy();
     expect(screen.getByText('win chance 72%')).toBeTruthy();
-    expect(screen.getByText('worth it up to 64¢')).toBeTruthy();
+    const entry = screen.getByTestId('trade-entry');
+    expect(entry.textContent).toContain('Buy UP');
+    expect(within(entry).getByText('worth it up to 64¢')).toBeTruthy();
     const now = screen.getByTestId('poly-now');
     expect(now.textContent).toContain('55¢');
     expect(within(now).getByRole('img', { name: 'worth it' })).toBeTruthy();
@@ -90,13 +92,23 @@ describe('CalloutPanel: an active call is big and unmistakable', () => {
     expect(now.textContent).toContain('70¢');
     expect(within(now).getByRole('img', { name: 'too high' })).toBeTruthy();
     expect(within(now).queryByRole('img', { name: 'worth it' })).toBeNull();
+    expect(screen.getByTestId('trade-entry').textContent).toContain('too high now');
   });
 
-  it('"Locked in · holds to settle" with a lock: the one call for this window, and no scanning anywhere', () => {
+  it('EXIT: hold to the close, with the price to beat; and what $10 pays at the live price', () => {
+    render(<CalloutPanel active={active({ direction: 'DOWN', priceToBeat: 47_269.12 })} events={[]} ask={0.5} />);
+    expect(screen.getByTestId('trade-exit').textContent).toBe(`ExitHold to ${localTime(w5.end)} · pays $1 a share if Bitcoin is below $47,269.12`);
+    expect(screen.getByTestId('trade-payout').textContent).toBe('$10 pays$20.00 if it wins');
+  });
+
+  it('without a live ask, the payout uses the price when the call was made', () => {
+    render(<CalloutPanel active={active({ askAtPublish: 0.62 })} events={[]} ask={null} />);
+    expect(screen.getByTestId('trade-payout').textContent).toContain('$16.13');
+    expect(payoutOf10(0.62)).toBe('$16.13');
+  });
+
+  it('the one call for this window: no scanning anywhere', () => {
     const { container } = render(<CalloutPanel active={active()} events={[]} ask={0.55} />);
-    const chip = screen.getByTestId('locked-chip');
-    expect(chip.textContent).toBe('Locked in · holds to settle');
-    expect(chip.querySelector('[data-icon="lock"]')).toBeTruthy();
     expect(container.textContent).not.toMatch(/scanning/i);
   });
 
@@ -105,50 +117,16 @@ describe('CalloutPanel: an active call is big and unmistakable', () => {
     expect(screen.queryByTestId('poly-now')).toBeNull();
   });
 
-  it('warning banner (alert icon) appears on WARNING event', () => {
-    const { rerender } = render(<CalloutPanel active={active()} events={[]} ask={0.55} />);
+  it('never a "sell now / lock in" nudge (holding to the close made more) or a "momentum turned" warning', () => {
+    const { container } = render(<CalloutPanel active={active({ direction: 'DOWN' })} events={[{ callId: w5.slug, type: 'LOCK_IN', value: 0.91 }]} ask={null} />);
     expect(screen.queryByRole('alert')).toBeNull();
-    rerender(<CalloutPanel active={active()} events={[{ callId: w5.slug, type: 'WARNING', value: 0.41 }]} ask={0.55} />);
-    const alert = screen.getByRole('alert');
-    expect(alert.textContent).toContain('Momentum turned against this call');
-    expect(alert.querySelector('[data-icon="alert"]')).toBeTruthy();
-  });
-
-  it('lock-in banner (bolt icon) shows the bid', () => {
-    render(<CalloutPanel active={active({ direction: 'DOWN' })} events={[{ callId: w5.slug, type: 'LOCK_IN', value: 0.91 }]} ask={null} />);
-    const alert = screen.getByRole('alert');
-    expect(alert.querySelector('[data-icon="bolt"]')).toBeTruthy();
-    expect(alert.textContent).toContain('91¢');
+    expect(container.textContent).not.toMatch(/lock in|sell now|momentum turned/i);
   });
 
   it('worth-it price rounds down, never overstating the limit', () => {
     expect(centsFloor(0.64)).toBe('64¢');
     expect(centsFloor(0.57)).toBe('57¢');
     expect(centsFloor(0.649)).toBe('64¢');
-  });
-});
-
-describe('SettledPanel: the window closed', () => {
-  it('waiting for the result: still the same call, no new read', () => {
-    render(<SettledPanel slot={{ state: 'settling', call: active({ direction: 'DOWN' }) }} />);
-    const p = screen.getByTestId('settled-panel');
-    expect(p.getAttribute('data-state')).toBe('settling');
-    expect(p.textContent).toContain('Window closed: waiting for the result');
-    expect(p.textContent).toContain('CALL: DOWN');
-    expect(p.textContent).not.toMatch(/scanning|no call yet/i);
-  });
-
-  it('Won with a check, Lost with an x', () => {
-    const { rerender } = render(<SettledPanel slot={{ state: 'settled', call: { ...active(), outcome: 'WIN' } }} />);
-    let p = screen.getByTestId('settled-panel');
-    expect(p.getAttribute('data-outcome')).toBe('WIN');
-    expect(screen.getByRole('heading', { name: 'Won' })).toBeTruthy();
-    expect(p.querySelector('[data-icon="check"]')).toBeTruthy();
-    expect(p.textContent).not.toMatch(/scanning|no call yet/i);
-    rerender(<SettledPanel slot={{ state: 'settled', call: { ...active(), outcome: 'LOSS' } }} />);
-    p = screen.getByTestId('settled-panel');
-    expect(screen.getByRole('heading', { name: 'Lost' })).toBeTruthy();
-    expect(p.querySelector('[data-icon="x"]')).toBeTruthy();
   });
 });
 
@@ -167,6 +145,18 @@ describe('ScanningPanel: no call never looks like a call', () => {
     expect(container.textContent).not.toMatch(/DOWN|97%|A\+/); // case-sensitive: "windowNo" is not DOWN
     expect(container.textContent).not.toMatch(/\blean\b|win chance|grade now/i);
     expect(container.querySelector('details')).toBeNull();
+  });
+
+  it('Pro: after warm-up the headline names the lean, marked as not a call, with no grade or win chance', () => {
+    const { container, rerender } = render(<ScanningPanel paper={false} window={w5} nowSec={w5.start + 60} scan={{ ...strong, warming: false }} />);
+    const h = screen.getByRole('heading', { name: 'Leaning DOWN' });
+    expect(h.getAttribute('data-dir')).toBe('DOWN');
+    expect(screen.getByText('Not a call yet')).toBeTruthy();
+    expect(container.querySelector('[data-icon="arrowDown"]')).toBeTruthy();
+    expect(container.textContent).not.toMatch(/97%|A\+|win chance|CALL:/i);
+    expect(container.querySelector('[data-testid="call-headline"]')).toBeNull();
+    rerender(<ScanningPanel paper={false} window={w5} nowSec={w5.start + 60} scan={{ t: 'scan', kind: '5m', agree: 9, total: 31, direction: 'UP', grade: 'D', askUp: 0.5, askDown: 0.5 }} />);
+    expect(screen.getByRole('heading', { name: 'Leaning UP' }).getAttribute('data-dir')).toBe('UP');
   });
 
   it('Pro: weak reads say what is missing for a B; a too-high price says so', () => {
@@ -221,19 +211,11 @@ describe('callSlot: which call the panel is about', () => {
     expect(callSlot([], '5m', w5, ms(NOW))).toBeNull();
   });
 
-  it('settling once the window closed, until the result arrives (at most 10 min)', () => {
-    expect(callSlot([c()], '5m', next, ms(w5.end + 3))).toMatchObject({ state: 'settling' });
-    expect(callSlot([c()], '5m', w5, ms(w5.end + 1))).toMatchObject({ state: 'settling' }); // window message not rolled yet
-    expect(callSlot([c()], '5m', next, ms(w5.end + SETTLING_MAX_SEC + 1))).toBeNull();
+  it('nothing once its window closed, even before the result arrives (the panel shows the lean again)', () => {
+    expect(callSlot([c()], '5m', next, ms(w5.end + 3))).toBeNull();
+    expect(callSlot([c()], '5m', w5, ms(w5.end + 1))).toBeNull(); // window message not rolled yet
+    expect(callSlot([c({ outcome: 'WIN', outcomeMs: ms(w5.end + 20) })], '5m', next, ms(w5.end + 21))).toBeNull();
     expect(callSlot([c()], '5m', next, 0)).toBeNull();
-  });
-
-  it('settled for about 10 s after a live result, then nothing (the next window takes over)', () => {
-    const got = ms(w5.end + 20);
-    const won = c({ outcome: 'WIN', outcomeMs: got });
-    expect(callSlot([won], '5m', next, got + 1000)).toMatchObject({ state: 'settled' });
-    expect(callSlot([won], '5m', next, got + SETTLED_SHOW_MS)).toBeNull();
-    expect(callSlot([c({ outcome: 'WIN' })], '5m', next, got)).toBeNull(); // from a snapshot: not news
   });
 
   it('a new call in the next window wins over the old one', () => {
@@ -285,15 +267,15 @@ describe('pieces', () => {
     expect(screen.getByRole('tab', { name: 'BTC 5m' }).getAttribute('data-call')).toBeNull();
   });
 
-  it('RecentResults shows the last 10 for the market', () => {
-    const rs: ResultSummary[] = Array.from({ length: 14 }, (_, i) => ({
+  it('RecentResults shows the last 25 for the market', () => {
+    const rs: ResultSummary[] = Array.from({ length: 30 }, (_, i) => ({
       id: `r${i}`, kind: i === 0 ? '15m' : '5m', slug: `r${i}`, windowStart: 0, windowEnd: 300, publishedSec: NOW - i * 300,
       direction: 'UP', grade: 'A', p: 0.7, askAtPublish: 0.5, entryFill: null, priceToBeat: 1,
       outcome: i % 3 === 0 ? 'LOSS' : 'WIN', pnlUsd: null, public: true,
     }));
     render(<RecentResults results={rs} kind="5m" />);
     const list = screen.getByRole('list', { name: 'Recent results' });
-    expect(within(list).getAllByRole('listitem')).toHaveLength(10);
+    expect(within(list).getAllByRole('listitem')).toHaveLength(25);
     expect(list.querySelectorAll('[data-icon="check"]').length).toBeGreaterThan(0);
     expect(list.querySelectorAll('[data-icon="x"]').length).toBeGreaterThan(0);
     expect(within(list).getAllByRole('img', { name: 'A UP won' }).length).toBeGreaterThan(0);
@@ -313,12 +295,28 @@ describe('today stats', () => {
   it('counts wins / settled per grade for today, excluding VOID, hidden and yesterday', () => {
     const rows = [
       row('a', 'A+', 'WIN'), row('b', 'A+', 'LOSS'), row('c', 'A+', 'VOID'), row('d', 'A', 'WIN'),
-      row('e', 'B', 'WIN', NOW - 13 * 3600), // yesterday (UTC)
-      row('f', 'B', 'WIN', NOW - 60, false), // paper mode call
+      row('e', 'A+', 'WIN', NOW - 13 * 3600), // yesterday (UTC)
+      row('f', 'A+', 'WIN', NOW - 60, false), // paper mode call
     ];
     const s = todayStats(rows, NOW);
-    expect(s).toEqual({ 'A+': { wins: 1, settled: 2 }, A: { wins: 1, settled: 1 }, B: { wins: 0, settled: 0 } });
-    expect(formatTodayStats(s)).toBe('A+ 1/2 · A 1/1 · B 0/0');
+    expect(s).toEqual({ 'A+': { wins: 1, settled: 2 } }); // the old A and B rows are ignored
+    expect(formatTodayStats(s)).toBe('A+ 1/2');
+  });
+
+  it('in the practice view counts only the paper calls (public = false)', () => {
+    const rows = [
+      row('a', 'A+', 'WIN'), // public: not counted in practice
+      row('p1', 'A+', 'WIN', NOW - 60, false), row('p2', 'A+', 'LOSS', NOW - 120, false),
+      row('p3', 'B', 'WIN', NOW - 180, false), // old B call: ignored, row('p4', 'A+', 'VOID', NOW - 240, false),
+      row('p5', 'A+', 'WIN', NOW - 13 * 3600, false), // yesterday (UTC)
+    ];
+    expect(todayStats(rows, NOW, true)).toEqual({ 'A+': { wins: 1, settled: 2 } });
+  });
+
+  it('TodayStats labels the practice view', () => {
+    render(<TodayStats rows={[row('p1', 'A+', 'WIN', NOW - 60, false)]} nowSec={NOW} practice />);
+    expect(screen.getByText(/Today’s practice calls/)).toBeTruthy();
+    expect(screen.getByText('A+ 1/1')).toBeTruthy();
   });
 
   it('merges server rows with live results without double counting', () => {
@@ -332,7 +330,7 @@ describe('today stats', () => {
 
   it('TodayStats renders the line', () => {
     render(<TodayStats rows={[row('a', 'A+', 'WIN')]} nowSec={NOW} />);
-    expect(screen.getByText('A+ 1/1 · A 0/0 · B 0/0')).toBeTruthy();
+    expect(screen.getByText('A+ 1/1')).toBeTruthy();
   });
 });
 

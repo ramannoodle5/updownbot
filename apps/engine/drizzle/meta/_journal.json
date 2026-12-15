@@ -29,6 +29,20 @@
       "when": 1797300000000,
       "tag": "0003_record_no_truncate",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797302140887,
+      "tag": "0004_market_settlements",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797302142487,
+      "tag": "0005_market_settlements_rls",
+      "breakpoints": true
     }
   ]
 }

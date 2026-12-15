@@ -46,7 +46,7 @@ export const MIN_GRADE_CALLS = 10;
 /** Smoothed validation ROIs this close to the best feasible one count as a tie (closest to shared wins). */
 export const NEAR_TIE_ROI = 0.005;
 
-const NV = INDICATORS.length;
+export const NV = INDICATORS.length;
 
 /** The agreement count a minAgree fraction requires (core compares agree / NV ≥ minAgree). */
 export const agreeCount = (minAgree: number): number => {

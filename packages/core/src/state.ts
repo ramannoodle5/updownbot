@@ -1,4 +1,5 @@
-import config from './config';
+import config, { type CallRule } from './config';
+import type { Burst } from './burst';
 import type { Direction, Evaluation, Grade } from './evaluate';
 import { takerFee, worthIt } from './market';
 import type { MarketWindow } from './types';
@@ -12,6 +13,8 @@ export interface TickInput {
   askDown: number | null;
   /** Best bid of the called side (supplied by the caller). */
   bidCalled: number | null;
+  /** 5m: the burst measured at the rule's second (null: none, or not measured). */
+  burst?: Burst | null;
 }
 
 export type WindowPhase = 'WAITING' | 'SCANNING' | 'CALLED' | 'CLOSED';
@@ -37,7 +40,6 @@ export interface WindowState {
   window: MarketWindow;
   phase: WindowPhase;
   call: PublishedCall | null;
-  warned: boolean;
   lockedIn: boolean;
   lastHiddenSec: number | null;
   noCall: boolean;
@@ -55,19 +57,23 @@ export type HiddenReason = 'grade' | 'maxAsk' | 'edge';
 export type EngineEvent =
   | { type: 'CALLOUT'; call: PublishedCall }
   | { type: 'HIDDEN'; window: MarketWindow; eval: Evaluation; reason: HiddenReason }
-  | { type: 'WARNING'; callId: string; p: number }
   | { type: 'LOCK_IN'; callId: string; bid: number }
   | { type: 'NO_CALL'; window: MarketWindow }
   | { type: 'CLOSED'; window: MarketWindow };
 
 export function initWindow(window: MarketWindow): WindowState {
-  return { window, phase: 'WAITING', call: null, warned: false, lockedIn: false, lastHiddenSec: null, noCall: false, priceToBeat: null };
+  return { window, phase: 'WAITING', call: null, lockedIn: false, lastHiddenSec: null, noCall: false, priceToBeat: null };
 }
 
+/**
+ * `rule`: what may make a call. Default: the market's live rule (config.callRules, all calls A+).
+ * 'grades' is the model graded A+/A/B by the grade tables (the backtest's grade tuning uses it).
+ */
 export function stepWindow(
   s: WindowState,
   inp: TickInput,
   modelVersion: string,
+  rule: CallRule = config.callRules[s.window.kind],
 ): { state: WindowState; events: EngineEvent[] } {
   if (s.phase === 'CLOSED') return { state: { ...s }, events: [] };
 
@@ -89,13 +95,7 @@ export function stepWindow(
   if (s.phase === 'CALLED') {
     // Only ticks after the publish tick reach here.
     const call = s.call!;
-    if (!state.warned && inp.eval) {
-      const pCalled = call.direction === 'UP' ? inp.eval.pUp : 1 - inp.eval.pUp;
-      if (pCalled < config.warnBelowP) {
-        state.warned = true;
-        events.push({ type: 'WARNING', callId: call.id, p: pCalled });
-      }
-    }
+    // No "momentum turned" warning: a call stands until settlement (removed 2026-12-14).
     if (!state.lockedIn && inp.bidCalled !== null && inp.bidCalled >= config.lockInBid) {
       state.lockedIn = true;
       events.push({ type: 'LOCK_IN', callId: call.id, bid: inp.bidCalled });
@@ -117,23 +117,54 @@ export function stepWindow(
     return { state, events };
   }
 
-  if (state.phase !== 'SCANNING' || !inp.feedsHealthy || !inp.eval) return { state, events };
+  if (state.phase !== 'SCANNING' || !inp.feedsHealthy) return { state, events };
 
+  // Only the market's call rule makes a call (config.callRules); every published call is A+.
+  const sec = now - w.start;
   const ev = inp.eval;
-  const gradeOk = ev.grade === 'A+' || ev.grade === 'A' || ev.grade === 'B';
-  if (!gradeOk) {
-    emitHidden(state, events, ev, 'grade', now);
-    return { state, events };
+  let pick: { direction: Direction; grade: Grade; p: number; agree: number; reasons: string[]; votes: Record<string, number>; version: string; ev: Evaluation | null };
+  if (rule === 'grades') {
+    if (!ev) return { state, events };
+    if (ev.grade !== 'A+' && ev.grade !== 'A' && ev.grade !== 'B') {
+      emitHidden(state, events, ev, 'grade', now);
+      return { state, events };
+    }
+    pick = { direction: ev.direction, grade: ev.grade, p: ev.p, agree: ev.agree, reasons: [...ev.reasons], votes: ev.votes, version: modelVersion, ev };
+  } else if (rule.type === 'burst') {
+    const b = inp.burst;
+    if (!b || sec < rule.atSec || sec > rule.atSec + rule.lateSec) {
+      if (ev && ev.grade !== 'C' && ev.grade !== 'D') emitHidden(state, events, ev, 'grade', now);
+      return { state, events };
+    }
+    const sign = b.direction === 'UP' ? 1 : -1;
+    const votes = ev ? ev.votes : {};
+    const agree = Object.values(votes).filter((v) => v * sign >= config.minVoteAbs).length;
+    const moves = Math.abs(b.z).toFixed(1);
+    pick = {
+      direction: b.direction, grade: 'A+', p: rule.winRate, agree, votes, version: rule.version, ev,
+      reasons: [
+        `Bitcoin moved ${moves}× a normal minute ${b.direction === 'UP' ? 'up' : 'down'} in the last minute`,
+        ...(ev && ev.direction === b.direction ? ev.reasons.slice(0, 2) : []),
+      ],
+    };
+  } else {
+    if (!ev) return { state, events };
+    if (ev.p < rule.minP || ev.agree / ev.total < rule.minAgree || sec > rule.latestSec) {
+      if (ev.grade !== 'C' && ev.grade !== 'D') emitHidden(state, events, ev, 'grade', now);
+      return { state, events };
+    }
+    pick = { direction: ev.direction, grade: 'A+', p: ev.p, agree: ev.agree, reasons: [...ev.reasons], votes: ev.votes, version: modelVersion, ev };
   }
-  const ask = ev.direction === 'UP' ? inp.askUp : inp.askDown;
+
+  const ask = pick.direction === 'UP' ? inp.askUp : inp.askDown;
   if (ask === null) return { state, events };
 
   const ptb = state.priceToBeat;
   if (ptb === null) return { state, events };
 
-  const wi = worthIt(ev.p, ask, takerFee, w.kind); // the market's own minEdge
+  const wi = worthIt(pick.p, ask, takerFee, w.kind); // the market's own minEdge
   if (!wi.pass) {
-    emitHidden(state, events, ev, ask > config.maxAsk ? 'maxAsk' : 'edge', now);
+    if (pick.ev) emitHidden(state, events, pick.ev, ask > config.maxAsk ? 'maxAsk' : 'edge', now);
     return { state, events };
   }
 
@@ -141,17 +172,17 @@ export function stepWindow(
     id: w.slug,
     window: w,
     publishedSec: now,
-    direction: ev.direction,
-    grade: ev.grade,
-    p: ev.p,
-    agree: ev.agree,
-    reasons: [...ev.reasons],
+    direction: pick.direction,
+    grade: pick.grade,
+    p: pick.p,
+    agree: pick.agree,
+    reasons: pick.reasons,
     askAtPublish: ask,
     maxPrice: wi.maxPrice,
     edge: wi.edge,
     priceToBeat: ptb,
-    modelVersion,
-    votes: { ...ev.votes },
+    modelVersion: pick.version,
+    votes: { ...pick.votes },
   };
   state.call = call;
   state.phase = 'CALLED';

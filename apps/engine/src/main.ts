@@ -10,7 +10,8 @@ import { FeedHub } from './feeds/hub.ts';
 import { Gateway, toResultSummary } from './gateway.ts';
 import { githubClient, startHashPublisher } from './hashPublisher.ts';
 import { ClobBooks } from './polymarket/clob.ts';
-import { marketOutcome, waitForMarket } from './polymarket/gamma.ts';
+import { eventPrices, marketOutcome, waitForMarket } from './polymarket/gamma.ts';
+import { OfficialStrikes } from './polymarket/officialStrike.ts';
 import { ChainlinkTwap } from './polymarket/rtds.ts';
 import { startPruner } from './pruner.ts';
 import { Push, vapidFromEnv, webPushSend } from './push.ts';
@@ -68,6 +69,7 @@ async function main(): Promise<void> {
   const hub = new FeedHub({ health });
   const books = new ClobBooks();
   const chainlink = new ChainlinkTwap();
+  const officialStrikes = new OfficialStrikes();
   const bus = new Bus();
   const { db, close } = createDb(url);
   /** PUBLIC_MODE, parsed once: only 'true' publishes to users; anything else is paper mode. */
@@ -117,7 +119,8 @@ async function main(): Promise<void> {
     clock,
     primaryVenues,
     books,
-    chainlink,
+    // Chainlink's stream if we ever have one (needs credentials), else Polymarket's published value.
+    chainlink: { valueAt: (t: number) => chainlink.valueAt(t) ?? officialStrikes.valueAt(t) },
     waitForMarket: (window, opts) => waitForMarket(window, { ...opts, intervalMs: MARKET_POLL_MS }),
     repo: bindRepo(db),
     bus,
@@ -151,6 +154,8 @@ async function main(): Promise<void> {
     pendingCallouts: (nowSec) => repo.pendingCallouts(db, 0, nowSec),
     marketOutcome: (slug) => marketOutcome(slug),
     resolveCallout: (id, outcome, pnl) => repo.resolveCallout(db, id, outcome, pnl),
+    eventPrices: (slug) => eventPrices(slug),
+    recordSettlement: (slug, priceToBeat, finalPrice) => repo.recordSettlement(db, slug, priceToBeat, finalPrice),
     bus,
     onSettled: (row, result) => scalps.settle(row.id, result === 'VOID' ? null : result === row.direction),
   });

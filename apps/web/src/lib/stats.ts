@@ -1,7 +1,11 @@
 import { config } from '@dexup/core';
 
-export type ShownGrade = 'A+' | 'A' | 'B';
-export const SHOWN_GRADES: readonly ShownGrade[] = ['A+', 'A', 'B'];
+/**
+ * Only A+ calls are made and shown (2026-12-15: 5m burst rule, 15m strict model rule; see core
+ * config.callRules). Older A and B calls stay in the database but never reach any page.
+ */
+export type ShownGrade = 'A+';
+export const SHOWN_GRADES: readonly ShownGrade[] = ['A+'];
 
 export interface StatRow {
   public: boolean;
@@ -68,7 +72,7 @@ class Acc {
  * only for calls that got a 10 s fill (the engine leaves pnl_usd null otherwise).
  */
 export function summarize(rows: readonly StatRow[]): Summary {
-  const grade = { 'A+': new Acc(), A: new Acc(), B: new Acc() } as Record<ShownGrade, Acc>;
+  const grade: Record<ShownGrade, Acc> = { 'A+': new Acc() };
   const kind: Record<string, Acc> = { '5m': new Acc(), '15m': new Acc() };
   const model: Record<string, Acc> = {};
   const all = new Acc();

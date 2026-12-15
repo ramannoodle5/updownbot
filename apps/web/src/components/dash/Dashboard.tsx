@@ -13,12 +13,13 @@ import { useChartHistory, useChartInterval } from '../../lib/useChartHistory';
 import { Card } from '../ui/Card';
 import { Countdown } from '../ui/Countdown';
 import { AlertSettings } from './AlertSettings';
-import { CallStrip, CalloutPanel, SettledPanel } from './CalloutPanel';
+import { CallStrip, CalloutPanel } from './CalloutPanel';
 import { IndicatorDrawer } from './IndicatorDrawer';
 import { MarketTabs } from './MarketTabs';
 import { RecentResults } from './RecentResults';
 import { ConnectingPanel, EndedPanel, ScanningPanel } from './ScanningPanel';
 import { TodayStats } from './TodayStats';
+import { practiceView } from '../../lib/access';
 
 export interface DashboardProps {
   initialKind: MarketKind;
@@ -29,7 +30,7 @@ export interface DashboardProps {
   paper: boolean;
   /** Dev-only local Pro session (LOCAL_USER=pro): connects without a token (engine LOCAL_VIEWER=admin). */
   local?: boolean;
-  /** Today's settled public calls from the database (live results are merged in). */
+  /** Today's settled calls from the database (public ones, or practice ones for admins in paper mode; live results are merged in). */
   today: TodayRow[];
 }
 
@@ -112,7 +113,7 @@ export function Dashboard({ initialKind, liveUrl, isAdmin, paper, local, today }
   const refused = live.plan === 'none' || live.status === 'refused';
   const entitled = !refused && (live.plan === 'pro' || isAdmin);
   const todayRows = useMemo(() => mergeTodayRows(today, live.results), [today, live.results]);
-  // The one call this market's panel is about: open, waiting for its result, or just settled.
+  // This market's call while its window is open; once it closes the panel shows the live lean again.
   const slot = entitled ? callSlot(live.calls, kind, live.window, nowMs) : null;
   const active = slot?.state === 'active' ? slot.call : null;
   const mode = refused ? 'ended' : panelMode({ plan: live.plan, isAdmin, hasCall: !!slot, paper });
@@ -190,13 +191,11 @@ export function Dashboard({ initialKind, liveUrl, isAdmin, paper, local, today }
             <ConnectingPanel />
           ) : mode === 'call' && active ? (
             <CalloutPanel active={active} events={live.events} ask={askFor(live.scan, active.call.direction, nowMs)} />
-          ) : mode === 'call' && slot ? (
-            <SettledPanel slot={slot} />
           ) : (
             <ScanningPanel paper={mode === 'paper'} admin={isAdmin} scan={live.scan} window={live.window} nowSec={nowMs ? nowMs / 1000 : undefined} />
           )}
           <Card className="space-y-4 p-5">
-            <TodayStats rows={todayRows} />
+            <TodayStats rows={todayRows} practice={practiceView({ isAdmin, local }, !paper)} />
             <RecentResults results={live.results} kind={kind} />
           </Card>
           {entitled ? (
@@ -205,7 +204,7 @@ export function Dashboard({ initialKind, liveUrl, isAdmin, paper, local, today }
             </Card>
           ) : null}
         </div>
-        {slot && slot.state !== 'settled' ? (
+        {slot ? (
           <div className="min-w-0 lg:col-start-1 lg:row-start-2"><IndicatorDrawer votes={slot.call.call.votes} /></div>
         ) : null}
       </div>

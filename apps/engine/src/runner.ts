@@ -3,8 +3,8 @@ import {
   type Bar, type BookSnapshot, type DerivSnapshot, type EngineEvent, type Evaluation, type MarketKind,
   type MarketWindow, type ModelSpec, type PublishedCall, type Trade, type Venue, type WindowState,
   type PriceSource, BarAggregator, ExchangeClock, HISTORY_1M_BARS, avgFill, buildContext, config, evaluate, initWindow, modelHistory1m,
-  resample, stepWindow, takerFee, twap60, warmupStatus, windowFor, withHistory1m, worthIt,
-  type WarmupStatus,
+  resample, stepWindow, takerFee, twap60, warmupStatus, windowFor, withHistory1m, worthIt, burstZ,
+  type Burst, type WarmupStatus,
 } from '@dexup/core';
 import { loadModel } from '@dexup/core/node';
 import { DB_STATEMENT_TIMEOUT_MS } from './db/client.ts';
@@ -41,7 +41,7 @@ export type HiddenRow = Parameters<typeof insertHidden>[1];
 export interface RunnerRepo {
   insertCallout(call: PublishedCall, isPublic: boolean): Promise<void>;
   setEntryFill(id: string, price: number, at: Date): Promise<boolean>;
-  insertEvent(calloutId: string, type: 'WARNING' | 'LOCK_IN', at: Date, value: number): Promise<void>;
+  insertEvent(calloutId: string, type: 'LOCK_IN', at: Date, value: number): Promise<void>;
   insertHidden(row: HiddenRow): Promise<void>;
   upsertBars1s(bars: BarRow[]): Promise<void>;
   insertBar1m(bar: BarRow): Promise<void>;
@@ -80,7 +80,7 @@ export interface RunnerHooks {
    * window's market is known; `entryFill` is the stored 10 s fill, if any.
    */
   onResume?(call: PublishedCall, ctx: CalloutContext, entryFill: number | null): void;
-  onEvent?(callId: string, type: 'WARNING' | 'LOCK_IN', value: number): void;
+  onEvent?(callId: string, type: 'LOCK_IN', value: number): void;
   /** After every tick (shadow scalps step here). */
   onTick?(nowSec: number): void;
 }
@@ -90,6 +90,10 @@ export interface RunnerDeps {
   hub: EventEmitter<FeedHubEvents>;
   health: Pick<Health, 'healthy' | 'lastSeen'>;
   books: Pick<ClobBooks, 'track' | 'bestAsk' | 'bestBid' | 'asks'>;
+  /**
+   * The official price to beat at a window start (Polymarket's Chainlink TWAP), or null until known.
+   * main.ts gives the Chainlink stream if it ever has one, else Polymarket's published value.
+   */
   chainlink: Pick<ChainlinkTwap, 'valueAt'>;
   /** Resolves with the window's tokens once listed, or null if aborted / the window ended. */
   waitForMarket(window: MarketWindow, opts: { signal: AbortSignal }): Promise<MarketTokens | null>;
@@ -125,6 +129,8 @@ const MIN_VENUE_TRADES = 5;
 export const WARMUP_LOG_EVERY_SEC = 300;
 /** Exchange-time grace before a bar second closes (main.ts builds its ExchangeClock with it). */
 export const BAR_GRACE_MS = 750;
+/** A measured gap between the exchange estimate and the official price to beat above this ($) is ignored as bad data. */
+export const MAX_STRIKE_GAP = 200;
 
 /**
  * Local ms from `nowMs` until the next bar second becomes closable on an ExchangeClock with this
@@ -141,10 +147,14 @@ interface Slot {
   market: MarketTokens | null;
   abort: AbortController;
   /**
-   * Displayed and settlement price to beat while WAITING: Chainlink, else the exchange estimate
-   * (the state machine fixes it when scanning starts). Never a model input.
+   * Displayed price to beat: the official one once known, else the recorded call's, else the
+   * exchange estimate corrected by the last measured gap. Never a model input.
    */
   ptb: number | null;
+  /** The official price to beat has been compared with this window's exchange estimate. */
+  gapMeasured: boolean;
+  /** 5m burst rule: measured once at its second (undefined until then; null = no burst). */
+  burst?: Burst | null;
   ptbEst: boolean;
   /**
    * The model's strike: twap60 of the (futures-priced) 1s bars at the window start, as in training.
@@ -203,6 +213,8 @@ export class Runner {
   private lastHealthy: boolean | null = null;
   /** Fails closed: on until the first successful read. */
   private killSwitch = true;
+  /** Exchange estimate minus official price to beat, from the latest window that had both ($). */
+  private strikeGap = 0;
   private killReadSec: number | null = null;
   private stateWriteSec: number | null = null;
   private readonly pending = new Set<Promise<void>>();
@@ -379,7 +391,7 @@ export class Runner {
     for (const kind of KINDS) {
       const s = this.slots[kind];
       if (!s) continue;
-      windows.push({ window: s.state.window, priceToBeat: s.state.priceToBeat ?? s.ptb, priceToBeatEst: s.ptbEst });
+      windows.push({ window: s.state.window, priceToBeat: s.ptb, priceToBeatEst: s.ptbEst });
       if (s.state.call && s.published) calls.push({ call: s.state.call, public: s.callPublic, events: [...s.events] });
       calls.push(...this.recentEnded(kind, s.state.window));
     }
@@ -511,10 +523,10 @@ export class Runner {
     const w = windowFor(kind, nowSec);
     let slot = this.slots[kind];
     if (!slot || slot.state.window.slug !== w.slug) slot = await this.rollover(kind, w);
-    if (slot.state.phase === 'WAITING') this.updatePriceToBeat(slot, false);
+    slot.modelStrike ??= twap60(this.since(w.start - 60), w.start);
+    this.updatePriceToBeat(slot, false);
 
     const ptb = slot.state.priceToBeat ?? slot.ptb;
-    slot.modelStrike ??= twap60(this.since(w.start - 60), w.start);
     const spec = this.model(kind);
     let ev: Evaluation | null = null;
     let warm: WarmupStatus | null = null;
@@ -539,9 +551,19 @@ export class Runner {
     const called = slot.state.call;
     const bidCalled = m && called ? books.bestBid(called.direction === 'UP' ? m.upTokenId : m.downTokenId) : null;
 
+    // The burst is measured once, at the rule's second (as in the backtest), never later.
+    const rule = config.callRules[kind];
+    // Measured on the bar of second start + atSec (the backtest's close at 0:30), once it exists.
+    const at = w.start + (rule !== 'grades' && rule.type === 'burst' ? rule.atSec : 0);
+    if (rule !== 'grades' && rule.type === 'burst' && slot.burst === undefined && (this.bars.at(-1)?.t ?? -Infinity) >= at) {
+      const z = nowSec - w.start <= rule.atSec + rule.lateSec ? burstZ(this.bars, rule.sigmaMinutes, at) : null;
+      slot.burst = z !== null && Math.abs(z) >= rule.minZ ? { direction: z > 0 ? 'UP' : 'DOWN', z } : null;
+      this.log(`burst ${w.slug}: ${z === null ? 'not measured (short history or late)' : `${z.toFixed(2)} normal minutes${slot.burst ? `: ${slot.burst.direction} call` : ', no call'}`}`);
+    }
+
     const { state, events } = stepWindow(
       slot.state,
-      { nowSec, feedsHealthy, priceToBeat: ptb, eval: stepEval, askUp, askDown, bidCalled },
+      { nowSec, feedsHealthy, priceToBeat: ptb, eval: stepEval, askUp, askDown, bidCalled, burst: slot.burst ?? null },
       spec.version,
     );
     slot.state = state;
@@ -590,7 +612,7 @@ export class Runner {
       this.recentEnded(kind, w);
     }
     const slot: Slot = {
-      state: initWindow(w), market: null, abort: new AbortController(), ptb: null, ptbEst: false, modelStrike: null,
+      state: initWindow(w), market: null, abort: new AbortController(), ptb: null, ptbEst: false, gapMeasured: false, modelStrike: null,
       published: false, callPublic: false, resumed: null, events: [],
     };
     this.slots[kind] = slot;
@@ -631,8 +653,9 @@ export class Runner {
     if (!row) return;
     let sent: SentEvent[] = [];
     try {
+      // Old WARNING rows are history only: the warning is no longer sent or shown.
       sent = (await this.db(() => this.deps.repo.calloutEvents(row.id)))
-        .map((e) => ({ type: e.type, value: e.value, ts: Math.floor(e.at.getTime() / 1000) }));
+        .flatMap((e) => (e.type === 'LOCK_IN' ? [{ type: e.type, value: e.value, ts: Math.floor(e.at.getTime() / 1000) }] : []));
     } catch (err) {
       this.log(`db calloutEvents ${row.id} failed (may repeat an alert): ${errMsg(err)}`);
     }
@@ -644,7 +667,7 @@ export class Runner {
     };
     slot.state = {
       ...slot.state, phase: 'CALLED', call, priceToBeat: row.priceToBeat,
-      warned: sent.some((e) => e.type === 'WARNING'), lockedIn: sent.some((e) => e.type === 'LOCK_IN'),
+      lockedIn: sent.some((e) => e.type === 'LOCK_IN'),
     };
     slot.events = sent;
     slot.published = true;
@@ -664,15 +687,31 @@ export class Runner {
   }
 
   /**
-   * The displayed / settlement price to beat: Chainlink TWAP at the window start, else the twap60 of
-   * the 1s bars (est.; futures-priced while futures are fresh); a resumed call keeps its recorded
-   * value. Publishes on change. The model's strike is separate (Slot.modelStrike).
+   * The displayed price to beat, republished on change:
+   * 1. the official one (Polymarket's Chainlink TWAP at the window start, published ~45 s in);
+   * 2. else the recorded call's (a call made before the official value was out keeps its own);
+   * 3. else the exchange twap60 at the start minus the last measured gap between it and the
+   *    official value ("est."). Exchange bars are futures-priced, which runs about $15 above
+   *    Chainlink; the gap is re-measured every window once the official value appears.
+   * The call itself records whatever was shown when it was made. The model's strike is separate
+   * (Slot.modelStrike, the raw exchange twap60 the model was trained on).
    */
   private updatePriceToBeat(slot: Slot, force: boolean): void {
     const start = slot.state.window.start;
-    const chainlink = this.deps.chainlink.valueAt(start);
-    const value = slot.state.priceToBeat ?? chainlink ?? twap60(this.since(start - 60), start);
-    const est = chainlink === null;
+    const official = this.deps.chainlink.valueAt(start);
+    const raw = slot.modelStrike ?? twap60(this.since(start - 60), start);
+    if (official !== null && raw !== null && !slot.gapMeasured) {
+      slot.gapMeasured = true;
+      const gap = raw - official;
+      if (Math.abs(gap) < MAX_STRIKE_GAP) {
+        this.strikeGap = gap;
+        this.log(`price to beat ${slot.state.window.slug}: official ${official.toFixed(2)}, exchange ${raw.toFixed(2)} (gap ${gap.toFixed(2)})`);
+      } else {
+        this.log(`price to beat ${slot.state.window.slug}: official ${official.toFixed(2)} vs exchange ${raw.toFixed(2)}: gap too large, not used`);
+      }
+    }
+    const value = official ?? slot.state.priceToBeat ?? (raw === null ? null : raw - this.strikeGap);
+    const est = official === null;
     if (!force && value === slot.ptb && est === slot.ptbEst) return;
     slot.ptb = value;
     slot.ptbEst = est;
@@ -694,10 +733,9 @@ export class Runner {
         this.track('insertHidden', () => repo.insertHidden(row));
         return;
       }
-      case 'WARNING':
       case 'LOCK_IN': {
         if (!slot.published) return; // a call that is not on record has no alerts
-        const value = e.type === 'WARNING' ? e.p : e.bid;
+        const value = e.bid;
         this.track('insertEvent', () => repo.insertEvent(e.callId, e.type, at, value));
         slot.events.push({ type: e.type, value, ts: nowSec });
         this.deps.bus.publish({ t: 'event', callId: e.callId, type: e.type, value });

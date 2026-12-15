@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { appAccess } from '../src/lib/access';
+import { appAccess, practiceView } from '../src/lib/access';
 
 const viewer = (o: Partial<Parameters<typeof appAccess>[0]> = {}) => ({
   configured: true, userId: 'u-1', plan: 'free' as const, isAdmin: false, local: false, ...o,
@@ -25,5 +25,17 @@ describe('appAccess (/app is paid only)', () => {
 
   it('sign-in not configured (and no local user) → setup notice, never a guest feed', () => {
     expect(appAccess(viewer({ configured: false, userId: null }), null)).toBe('setup');
+  });
+});
+
+describe('practiceView (paper-mode results for admins only)', () => {
+  it('admins and the dev-only local user see practice results while not in public mode', () => {
+    expect(practiceView({ isAdmin: true }, false)).toBe(true);
+    expect(practiceView({ isAdmin: false, local: true }, false)).toBe(true);
+  });
+  it('never for Pro members or visitors, and never once PUBLIC_MODE is on', () => {
+    expect(practiceView({ isAdmin: false, local: false }, false)).toBe(false);
+    expect(practiceView({ isAdmin: true }, true)).toBe(false);
+    expect(practiceView({ isAdmin: false, local: true }, true)).toBe(false);
   });
 });

@@ -5,6 +5,7 @@ import { Button, buttonClass } from '../ui/Button';
 import { Card } from '../ui/Card';
 import { Countdown } from '../ui/Countdown';
 import { Icon } from '../ui/Icon';
+import { cn } from '../../lib/cn';
 import { marketLabel } from '../../lib/format';
 import { AgreementMeter } from './AgreementMeter';
 
@@ -59,9 +60,10 @@ export function EndedPanel({ reason }: { reason: EndedReason }) {
 }
 
 /**
- * No call for this window (yet). It must never look like a call: one plain headline, one muted line
- * on why, the agreement bar in grey, the window rule and the next window's countdown. No lean, grade
- * or win chance for Pro. Admins get the live read in a small collapsed box at the bottom.
+ * No call for this window (yet). It shows which way the live read leans ("Leaning UP", small and
+ * marked "Not a call yet", so it never looks like a call), one muted line on why there is no call,
+ * the agreement bar in grey, the window rule and the next window's countdown. No grade or win chance
+ * for Pro. Admins get the live read in a small collapsed box at the bottom.
  */
 export function ScanningPanel({ paper, scan, window, nowSec, admin = false }: {
   paper: boolean;
@@ -94,11 +96,21 @@ export function ScanningPanel({ paper, scan, window, nowSec, admin = false }: {
     <Card className="p-5 sm:p-6" data-testid="scanning-panel">
       <p className="text-xs font-semibold uppercase tracking-[0.16em] text-muted">{marketLabel(kind)} · this window</p>
       <div className="mt-3 flex items-start gap-3">
-        <span className="mt-0.5 grid size-9 shrink-0 place-items-center rounded-full border border-border bg-surface-2 text-muted">
-          <Icon name="clock" className="size-4.5" weight={2.5} />
+        <span
+          className={cn(
+            'mt-0.5 grid size-9 shrink-0 place-items-center rounded-full border border-dashed bg-surface-2',
+            read.lean === 'UP' ? 'border-accent/50 text-accent-bright' : read.lean === 'DOWN' ? 'border-down/50 text-down' : 'border-border text-muted',
+          )}
+        >
+          <Icon name={read.lean === 'UP' ? 'arrowUp' : read.lean === 'DOWN' ? 'arrowDown' : 'clock'} className="size-4.5" weight={2.5} />
         </span>
         <div className="min-w-0">
-          <h2 className="text-lg font-semibold leading-snug text-text">{read.headline}</h2>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <h2 data-testid="lean" data-dir={read.lean ?? undefined} className="text-lg font-semibold leading-snug text-text">{read.headline}</h2>
+            {read.lean ? (
+              <span className="rounded-full border border-border px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wider text-muted">Not a call yet</span>
+            ) : null}
+          </div>
           <p data-testid="no-call-reason" className="mt-1 text-sm leading-snug text-muted">{read.reason}</p>
         </div>
       </div>

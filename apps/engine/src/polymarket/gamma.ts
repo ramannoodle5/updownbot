@@ -164,6 +164,53 @@ export async function marketOutcome(slug: string, deps: GammaDeps = {}): Promise
   return null;
 }
 
+/** Polymarket's own prices for one window: its price to beat and, once the window ended, its final price. */
+export interface EventPrices {
+  priceToBeat: number | null;
+  finalPrice: number | null;
+}
+
+const finitePositive = z.number().finite().positive();
+const EventSchema = z.object({
+  slug: z.string(),
+  eventMetadata: z.object({
+    priceToBeat: finitePositive.optional(),
+    finalPrice: finitePositive.optional(),
+  }).passthrough().nullish(),
+});
+
+/**
+ * The official price to beat and final price Polymarket shows for a window (`GET /events?slug=`,
+ * `eventMetadata`). Both come from Chainlink's 60 s BTC/USD TWAP, which is what the market settles on.
+ * The price to beat appears about 45 s after the window opens (it is the previous window's final
+ * price); before that, or on any failure, the fields are null. Never throws.
+ */
+export async function eventPrices(slug: string, deps: GammaDeps = {}): Promise<EventPrices> {
+  const none: EventPrices = { priceToBeat: null, finalPrice: null };
+  const log = deps.log ?? ((m: string) => console.log(`[gamma] ${m}`));
+  // Gamma's CDN serves a cached copy for up to ~5 min (header `age`), which predates the price to
+  // beat for most of a 5m window; a unique query parameter skips that cache (checked 2026-12-15).
+  const url = `${GAMMA_URL}/events?slug=${encodeURIComponent(slug)}&_=${Date.now()}`;
+  try {
+    const timeout = AbortSignal.timeout(TIMEOUT_MS);
+    const signal = deps.signal ? AbortSignal.any([timeout, deps.signal]) : timeout;
+    const res = await (deps.fetch ?? fetch)(url, { signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const list = z.array(z.unknown()).safeParse(await res.json());
+    if (!list.success) throw new Error('response is not an array');
+    for (const item of list.data) {
+      if ((item as { slug?: unknown } | null)?.slug !== slug) continue;
+      const e = EventSchema.safeParse(item);
+      if (!e.success) throw new Error(`unexpected event shape: ${e.error.issues[0]?.path.join('.')} ${e.error.issues[0]?.message}`);
+      return { priceToBeat: e.data.eventMetadata?.priceToBeat ?? null, finalPrice: e.data.eventMetadata?.finalPrice ?? null };
+    }
+    return none;
+  } catch (err) {
+    log(`${url.replace(/&_=\d+$/, '')}: ${(err as Error)?.message ?? String(err)}`);
+    return none;
+  }
+}
+
 /** Manual smoke: current 5m/15m markets, their live best asks/bids for ~20 s, and the Chainlink TWAP. */
 async function smoke(): Promise<void> {
   const { ClobBooks } = await import('./clob.ts');

@@ -57,8 +57,7 @@ describe('push', () => {
     expect(calloutPayload(call({ maxPrice: 0.645 }), START + 68).body).toContain('worth it up to 64¢');
     expect(calloutPayload(call({ maxPrice: 0.6499 }), START + 68).body).toContain('worth it up to 64¢');
     expect(calloutPayload(call({ maxPrice: 0.57 }), START + 68).body).toContain('worth it up to 57¢');
-    expect(eventPayload(call(), 'WARNING', 0.41).title).toBe('⚠ Momentum turned against your BTC 5m UP call');
-    expect(eventPayload(call(), 'LOCK_IN', 0.912).title).toBe('⚡ BTC 5m UP is at 91¢. Lock in profit or hold for $1');
+    expect(eventPayload(call(), 'LOCK_IN', 0.912).title).toBe('⚡ BTC 5m UP is at 91¢. On track: hold for $1 at the close');
     expect(eventPayload(call(), 'LOCK_IN', 0.912).url).toBe('/app?m=5m');
   });
 
@@ -78,9 +77,9 @@ describe('push', () => {
     const s = setup([target('picky', 'pro', true), target('all', 'pro')]);
     await s.push.sendCalloutPush(call({ grade: 'B' }));
     expect(s.to()).toEqual(['all']);
-    await s.push.sendEventPush(call({ grade: 'B' }).id, 'WARNING', 0.4);
+    await s.push.sendEventPush(call({ grade: 'B' }).id, 'LOCK_IN', 0.91);
     expect(s.to()).toEqual(['all', 'all']);
-    expect(s.sent[1]!.payload.title).toBe('⚠ Momentum turned against your BTC 5m UP call');
+    expect(s.sent[1]!.payload.title).toBe('⚡ BTC 5m UP is at 91¢. On track: hold for $1 at the close');
     await s.push.sendCalloutPush(call({ id: 'x', grade: 'A+' }));
     expect(s.to().slice(2)).toEqual(['picky', 'all']);
   });
@@ -103,7 +102,7 @@ describe('push', () => {
     s.push.remember(call({ id: 'resumed' }));
     expect(s.sent).toEqual([]);
     await s.push.sendEventPush('resumed', 'LOCK_IN', 0.93);
-    expect(s.sent.map((x) => x.payload.title)).toEqual(['⚡ BTC 5m UP is at 93¢. Lock in profit or hold for $1']);
+    expect(s.sent.map((x) => x.payload.title)).toEqual(['⚡ BTC 5m UP is at 93¢. On track: hold for $1 at the close']);
     expect(vapidFromEnv({})).toBeNull();
     expect(vapidFromEnv({ VAPID_PUBLIC_KEY: 'pub', VAPID_PRIVATE_KEY: 'priv' })).toBeNull();
     expect(vapidFromEnv({ VAPID_PUBLIC_KEY: 'pub', VAPID_PRIVATE_KEY: 'priv', VAPID_SUBJECT: 'mailto:x@y.z' })).toEqual({

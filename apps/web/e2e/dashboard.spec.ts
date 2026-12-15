@@ -32,7 +32,8 @@ test('dashboard renders tabs, chart canvas, and panel with fake gateway callout'
   await expect(page.getByRole('tab', { name: 'BTC 5m' })).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByRole('tab', { name: 'BTC 15m' })).toBeVisible();
   await expect(page.getByTestId('live-chart').locator('canvas').first()).toBeVisible();
-  await expect(markers(page)).toHaveAttribute('data-markers', 'A');
+  // A settled call is one tag: side, price paid (the 10 s fill), result.
+  await expect(markers(page)).toHaveAttribute('data-markers', 'UP 53¢ · WON +89%');
   await expect(markers(page)).toHaveAttribute('data-price-to-beat', / est$/);
   await expect(page.getByText(DISCLAIMER).first()).toBeVisible();
 
@@ -63,7 +64,10 @@ test('dashboard renders tabs, chart canvas, and panel with fake gateway callout'
   await expect(panel.getByTestId('call-sentence')).toContainText(
     `$${chartPtb.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} at`,
   );
-  await expect(panel.getByTestId('locked-chip')).toHaveText('Locked in · holds to settle');
+  // The trade: entry, exit (hold to the close), and what ten dollars pays.
+  await expect(panel.getByTestId('trade-entry')).toContainText('Buy UP');
+  await expect(panel.getByTestId('trade-exit')).toContainText('Hold to');
+  await expect(panel.getByTestId('trade-payout')).toContainText('if it wins');
   await expect(panel.getByText('worth it up to 64¢')).toBeVisible();
   await expect(panel.getByText('win chance 72%')).toBeVisible();
   await expect(panel.getByTestId('poly-now')).toContainText('55¢');
@@ -75,7 +79,8 @@ test('dashboard renders tabs, chart canvas, and panel with fake gateway callout'
   await expect(page.getByRole('tab', { name: 'BTC 15m' })).not.toHaveAttribute('data-call', /.+/);
   await expect(panel.getByText('27 / 31 indicators')).toBeVisible();
   await expect(panel.getByRole('link', { name: /Open on Polymarket/ })).toHaveAttribute('href', `https://polymarket.com/event/${w.slug}`);
-  await expect(markers(page)).toHaveAttribute('data-markers', 'A|A+');
+  // The open call: a BUY tag with its price and a CLOSE tag at the window's close.
+  await expect(markers(page)).toHaveAttribute('data-markers', /^UP 53¢ · WON \+89%\|BUY UP 55¢ \| CLOSE \d{1,2}:\d\d [AP]M$/);
 
   // The price moves past the limit.
   gw.send({ t: 'scan', kind: '5m', agree: 25, total: 31, direction: 'UP', grade: 'A', askUp: 0.7, askDown: 0.31 });
@@ -83,9 +88,10 @@ test('dashboard renders tabs, chart canvas, and panel with fake gateway callout'
   await expect(panel.getByTestId('poly-now').getByRole('img', { name: 'too high' })).toBeVisible();
   await expect(page.getByText(/scanning|no call yet/i)).toHaveCount(0); // a new scan is not a new read
 
-  // Momentum turns.
-  gw.send({ t: 'event', callId: w.slug, type: 'WARNING', value: 0.41 });
-  await expect(panel.getByRole('alert')).toContainText('Momentum turned against this call');
+  // The called side reaches 91¢: no "sell now" nudge (holding to the close made more).
+  gw.send({ t: 'event', callId: w.slug, type: 'LOCK_IN', value: 0.91 });
+  await expect(panel.getByTestId('trade-exit')).toContainText('Hold to');
+  await expect(panel.getByRole('alert')).toHaveCount(0);
 
   // Indicator breakdown for Pro.
   await page.getByText('All 31 indicators').click();
@@ -93,13 +99,13 @@ test('dashboard renders tabs, chart canvas, and panel with fake gateway callout'
 
   // It settles.
   gw.send({ t: 'result', callId: w.slug, outcome: 'WIN' });
-  await expect(markers(page)).toHaveAttribute('data-markers', 'A|A+');
+  await expect(markers(page)).toHaveAttribute('data-markers', 'UP 53¢ · WON +89%|UP 55¢ · WON +82%');
   await expect(page.getByRole('list', { name: 'Recent results' }).getByRole('listitem')).toHaveCount(2);
 
   // 15-second candles keep the markers.
   await page.getByRole('button', { name: '15s' }).click();
   await expect(page.getByRole('button', { name: '15s' })).toHaveAttribute('aria-pressed', 'true');
-  await expect(markers(page)).toHaveAttribute('data-markers', /A\+/);
+  await expect(markers(page)).toHaveAttribute('data-markers', /WON \+82%/);
 
   // The other market keeps its own panel; the URL follows the tab.
   await page.getByRole('tab', { name: 'BTC 15m' }).click();
@@ -108,21 +114,17 @@ test('dashboard renders tabs, chart canvas, and panel with fake gateway callout'
   await expect(markers(page)).toHaveAttribute('data-markers', '');
 });
 
-test('after the window closes: the same call waits for its result, then Won for ~10 s, then the next window', async ({ page }) => {
+test('after the window closes the old call goes away: the panel shows the live lean until the next call', async ({ page }) => {
   const now = Math.floor(Date.now() / 1000);
   const prev = windowOf('5m', windowOf('5m', now).start - 1);
   gw.calls = [{ call: callFor(prev, { direction: 'DOWN', publishedSec: prev.start + 40 }), public: true, events: [] }];
   await open(page);
-  const settled = page.getByTestId('settled-panel');
-  await expect(settled).toHaveAttribute('data-state', 'settling');
-  await expect(settled).toContainText('Window closed: waiting for the result');
-  await expect(settled.getByTestId('call-headline')).toContainText('CALL: DOWN');
-  await expect(page.getByText(/scanning|no call yet/i)).toHaveCount(0);
-  gw.send({ t: 'result', callId: prev.slug, outcome: 'WIN', summary: resultFor(prev, 'WIN', { direction: 'DOWN' }) });
-  await expect(settled).toHaveAttribute('data-outcome', 'WIN');
-  await expect(settled.getByRole('heading', { name: 'Won' })).toBeVisible();
-  // About 10 s later the panel is back to the current window.
-  await expect(page.getByRole('heading', { name: 'No call yet for this window' })).toBeVisible({ timeout: 15_000 });
+  gw.send({ t: 'scan', kind: '5m', agree: 20, total: 31, direction: 'UP', grade: 'C', askUp: 0.5, askDown: 0.5 });
+  const scanning = page.getByTestId('scanning-panel');
+  await expect(scanning.getByRole('heading', { name: 'Leaning UP' })).toBeVisible();
+  await expect(scanning.getByText('Not a call yet')).toBeVisible();
+  await expect(page.getByTestId('call-headline')).toHaveCount(0);
+  await expect(page.getByTestId('callout-panel')).toHaveCount(0);
   await expect(page.getByTestId('next-window')).toContainText('Next window starts in');
 });
 
@@ -152,14 +154,15 @@ test('shows Reconnecting… when the gateway drops, then recovers with a fresh s
   expect(gw.connected).toBe(1);
 });
 
-test('a reload keeps the active call and its warning; unhealthy feeds show data paused', async ({ page }) => {
+test('a reload keeps the active call (no lock-in nudge); unhealthy feeds show data paused', async ({ page }) => {
   const w = windowOf('5m');
-  gw.calls = [{ call: callFor(w), public: true, events: [{ type: 'WARNING', value: 0.41, ts: Math.floor(Date.now() / 1000) - 2 }] }];
+  gw.calls = [{ call: callFor(w), public: true, events: [{ type: 'LOCK_IN', value: 0.91, ts: Math.floor(Date.now() / 1000) - 2 }] }];
   gw.healthy = false;
   await page.goto('/app');
   await expect(page.getByTestId('live-status')).toHaveText('data paused');
   const panel = page.getByTestId('callout-panel');
-  await expect(panel.getByRole('alert')).toContainText('Momentum turned against this call');
+  await expect(panel.getByTestId('trade-entry')).toContainText('Buy UP');
+  await expect(panel.getByRole('alert')).toHaveCount(0);
   // No scan yet (or a stale one): the Polymarket row stays hidden rather than showing an old price.
   await expect(panel.getByTestId('poly-now')).toHaveCount(0);
   gw.send({ t: 'health', healthy: true });
@@ -217,10 +220,10 @@ test('screenshots', async ({ browser }) => {
     warmup: { bars1s: 900, need1s: 900, bars1m: 23, need1m: 60 },
   } as const;
   for (const [label, viewport] of [['desktop', { width: 1440, height: 900 }], ['mobile', { width: 375, height: 812 }]] as const) {
-    for (const state of ['nocall', 'call', 'settled'] as const) {
+    for (const state of ['nocall', 'call', 'lean'] as const) {
       gw.plan = 'pro';
       gw.results = history;
-      gw.calls = state === 'settled'
+      gw.calls = state === 'lean'
         ? [{ call: callFor(prev, { direction: 'DOWN', grade: 'A', p: 0.68, maxPrice: 0.6, priceToBeat: gw.priceToBeat('5m'), publishedSec: prev.start + 40 }), public: true, events: [] }]
         : [];
       const ctx = await browser.newContext({ viewport, colorScheme: 'dark' });
@@ -234,8 +237,8 @@ test('screenshots', async ({ browser }) => {
         gw.send({ t: 'callout', call: callFor(w, { direction: 'DOWN', priceToBeat: gw.priceToBeat('5m'), publishedSec: Math.max(w.start + 5, Math.floor(Date.now() / 1000) - 60) }), public: true });
         await expect(page.getByTestId('callout-panel')).toBeVisible();
       } else {
-        gw.send({ t: 'result', callId: prev.slug, outcome: 'WIN', summary: resultFor(prev, 'WIN', { direction: 'DOWN', grade: 'A' }) });
-        await expect(page.getByTestId('settled-panel')).toHaveAttribute('data-outcome', 'WIN');
+        gw.send({ t: 'scan', kind: '5m', agree: 20, total: 31, direction: 'UP', grade: 'C', askUp: 0.5, askDown: 0.5 });
+        await expect(page.getByRole('heading', { name: 'Leaning UP' })).toBeVisible();
       }
       await page.waitForTimeout(600);
       // The live no-call state is shot against the running dev server; this one is the owner's warm-up case.

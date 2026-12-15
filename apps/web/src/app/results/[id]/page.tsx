@@ -12,22 +12,36 @@ import { GradeBadge } from '../../../components/ui/GradeBadge';
 import { Icon } from '../../../components/ui/Icon';
 import { cardText } from '../../../lib/card';
 import { getPublicCall, type PublicCall } from '../../../lib/queries/public';
+import { practiceView } from '../../../lib/access';
+import { getViewer } from '../../../lib/auth';
 import { getDb } from '../../../lib/db/client';
-import { cents, marketLabel, pct, polymarketUrl, usd, utc } from '../../../lib/format';
+import { publicMode } from '../../../lib/env';
+import { cents, marketLabel, pct, polymarketUrl, utc } from '../../../lib/format';
 import { siteUrl } from '../../../lib/site';
 
 type Props = { params: Promise<{ id: string }> };
 
-const load = cache(async (id: string): Promise<PublicCall | null> => {
+const usd = (v: number) => `$${v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+/** A call on the public record, or (admins in paper mode only) a practice call. */
+const load = cache(async (id: string): Promise<{ call: PublicCall; practice: boolean } | null> => {
   await connection();
   const db = getDb();
-  return db ? getPublicCall(db, id) : null;
+  if (!db) return null;
+  const pub = await getPublicCall(db, id);
+  if (pub) return { call: pub, practice: false };
+  if (!practiceView(await getViewer(), publicMode())) return null;
+  const prac = await getPublicCall(db, id, new Date(), 'practice');
+  return prac ? { call: prac, practice: true } : null;
 });
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { id } = await params;
-  const call = await load(id);
-  if (!call) return { title: 'Call not found' };
+  const found = await load(id);
+  if (!found) return { title: 'Call not found' };
+  // A practice call is never shared or indexed.
+  if (found.practice) return { title: 'Practice call', robots: { index: false, follow: false } };
+  const { call } = found;
   const t = cardText(call);
   const title = `${t.headline}: ${t.outcome}`;
   const description = `${t.result}. ${t.time}. Every DexUp call is on the public record.`;
@@ -66,8 +80,9 @@ function Fact({ label, value, hint }: { label: string; value: ReactNode; hint?: 
 
 async function CallDetail({ params }: Props) {
   const { id } = await params;
-  const call = await load(id);
-  if (!call) notFound();
+  const found = await load(id);
+  if (!found) notFound();
+  const { call, practice } = found;
   const t = cardText(call);
   const settled = call.outcome !== null;
   const win = call.outcome === 'WIN';
@@ -92,10 +107,18 @@ async function CallDetail({ params }: Props) {
       <dl className="mt-8 grid grid-cols-2 gap-3 sm:grid-cols-4">
         <Fact label="Win chance" value={pct(call.p)} />
         <Fact label="Worth it up to" value={cents(call.maxPrice)} />
-        <Fact label="Entry price" value={cents(call.entryFill ?? call.askAtPublish)} hint={call.entryFill === null ? 'price when posted' : '$100 buy, 10 s after posting'} />
-        <Fact label="Result" value={call.pnlUsd === null ? '—' : <span className={call.pnlUsd >= 0 ? 'text-accent-bright' : 'text-down'}>{usd(call.pnlUsd)}</span>} hint="on a $100 stake" />
+        <Fact label="Entry price" value={cents(call.entryFill ?? call.askAtPublish)} hint={call.entryFill === null ? 'price when posted' : 'average price 10 s after posting'} />
         <Fact label="Indicators agreeing" value={pct(call.agree)} />
-        <Fact label="Price to beat" value={`$${call.priceToBeat.toLocaleString('en-US', { maximumFractionDigits: 2 })}`} />
+        <Fact
+          label="Price to beat"
+          value={usd(call.officialPriceToBeat ?? call.priceToBeat)}
+          hint={call.officialPriceToBeat !== null ? 'Polymarket’s official number' : 'our estimate (Polymarket’s not recorded)'}
+        />
+        <Fact
+          label="Final price"
+          value={call.finalPrice !== null ? usd(call.finalPrice) : '—'}
+          hint={call.finalPrice !== null ? 'Polymarket’s official number' : 'not recorded'}
+        />
         <Fact label="Model" value={call.modelVersion} />
         <Fact label="Call id" value={<span className="font-mono text-sm">{call.id}</span>} />
       </dl>
@@ -110,7 +133,10 @@ async function CallDetail({ params }: Props) {
       ) : null}
 
       <div className="mt-8 flex flex-wrap gap-3 border-t border-border/70 pt-6">
-        {settled ? (
+        {practice ? (
+          <p className="w-full text-sm text-muted">Practice call: not on the public record, so it can’t be shared. Only admins see it.</p>
+        ) : null}
+        {settled && !practice ? (
           <>
             <a href={intent} target="_blank" rel="noopener noreferrer" className={buttonClass('primary')}>Share on X</a>
             <a href={`/api/card/${call.id}`} target="_blank" rel="noopener" className={buttonClass('secondary')}>Open share image</a>

@@ -27,3 +27,13 @@ export function appAccess(
   const hadPlan = !!billing && (billing.plan === 'pro' || billing.planUntil !== null || billing.stripeCustomerId !== null);
   return hadPlan ? 'renew' : 'subscribe';
 }
+
+/**
+ * Practice view: while DexUp runs in paper mode (PUBLIC_MODE != 'true') every call is saved as not
+ * public, so the public record is empty. Admins (and the dev-only LOCAL_USER) then see the practice
+ * calls on the dashboard's "today" line and on /results, labelled as practice. Never for anyone else,
+ * and never once PUBLIC_MODE is on.
+ */
+export function practiceView(viewer: Pick<Viewer, 'isAdmin' | 'local'>, publicModeOn: boolean): boolean {
+  return !publicModeOn && (viewer.isAdmin || !!viewer.local);
+}

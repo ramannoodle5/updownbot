@@ -4,9 +4,9 @@ import { eq, sql } from 'drizzle-orm';
 import { createDb, type Db } from '../src/db/client.ts';
 import {
   calloutsForDay, getKillSwitch, insertBar1m, insertCallout, insertDailyHash, lastDailyHash, pendingCallouts, planFor,
-  calloutById, calloutEventList, setEngineHeartbeat, setFeedHealth, dailyHashesWithoutUrl, deletePushSubscription, insertEvent, pushTargets, prune1m, prune1s, recentBars1s, setDailyHashUrl, recentResults, resolveCallout, setEntryFill, upsertBars1s,
+  calloutById, calloutEventList, setEngineHeartbeat, setFeedHealth, dailyHashesWithoutUrl, deletePushSubscription, insertEvent, pushTargets, prune1m, prune1s, recentBars1s, setDailyHashUrl, recentResults, resolveCallout, setEntryFill, upsertBars1s, recordSettlement,
 } from '../src/db/repo.ts';
-import { engineState, profiles, pushSubscriptions } from '../src/db/schema.ts';
+import { engineState, marketSettlements, profiles, pushSubscriptions } from '../src/db/schema.ts';
 
 async function expectAppendOnly(p: Promise<unknown>) {
   const err = await p.then(() => null, (e: Error & { cause?: Error }) => e);
@@ -41,7 +41,7 @@ const GUARDED = ['callouts', 'callout_events', 'daily_hashes'] as const;
 async function resetTables(db: Db): Promise<void> {
   await db.transaction(async (tx) => {
     for (const t of GUARDED) await tx.execute(sql.raw(`ALTER TABLE ${t} DISABLE TRIGGER ${t}_no_truncate`));
-    await tx.execute(sql`TRUNCATE callouts, callout_events, bars_1s, daily_hashes, profiles, engine_state, push_subscriptions`);
+    await tx.execute(sql`TRUNCATE callouts, callout_events, bars_1s, daily_hashes, profiles, engine_state, push_subscriptions, market_settlements`);
     for (const t of GUARDED) await tx.execute(sql.raw(`ALTER TABLE ${t} ENABLE TRIGGER ${t}_no_truncate`));
   });
 }
@@ -72,6 +72,13 @@ describe.skipIf(!process.env.DATABASE_URL)('repo', () => {
     await insertCallout(db, call('z', 1_800_000_000 + 86400), true);
     expect((await calloutsForDay(db, '2027-01-15', { publicOnly: false })).map((r) => r.id)).toEqual(['a', 'b']);
     expect((await calloutsForDay(db, '2027-01-15', { publicOnly: true })).map((r) => r.id)).toEqual(['a']);
+  });
+
+  it("recordSettlement stores Polymarket's prices once (first write wins)", async () => {
+    await recordSettlement(db, 'btc-updown-5m-1', 45_440.5, 45_520.27);
+    await recordSettlement(db, 'btc-updown-5m-1', 1, 2);
+    expect(await db.select({ p: marketSettlements.priceToBeat, f: marketSettlements.finalPrice }).from(marketSettlements))
+      .toEqual([{ p: 45_440.5, f: 45_520.27 }]);
   });
 
   it('resolveCallout twice keeps first outcome', async () => {
@@ -225,6 +232,8 @@ describe.skipIf(!process.env.DATABASE_URL)('repo', () => {
     expect(await ids({ limit: 20, publicOnly: true })).toEqual(['r3', 'r1']);
     expect(await ids({ limit: 1, publicOnly: true })).toEqual(['r3']);
     expect(await ids({ limit: 20, publicOnly: true, publishedBeforeSec: 1_800_000_199 })).toEqual(['r1']);
+    expect(await ids({ limit: 20, publicOnly: false, kind: '15m' })).toEqual([]); // all three are 5m calls
+    expect(await ids({ limit: 20, publicOnly: false, kind: '5m' })).toEqual(['r3', 'r2', 'r1']);
   });
 
   it('pushTargets carries the effective plan; deletePushSubscription removes by endpoint', async () => {
@@ -251,10 +260,10 @@ describe.skipIf(!process.env.DATABASE_URL)('repo', () => {
     const at = new Date(1_800_000_100_000);
     expect(await calloutEventList(db, 'c1')).toEqual([]);
     await insertEvent(db, 'c1', 'LOCK_IN', new Date(at.getTime() + 5000), 0.92);
-    await insertEvent(db, 'c1', 'WARNING', at, 0.4);
+    await insertEvent(db, 'c1', 'LOCK_IN', at, 0.9);
     await insertEvent(db, 'c2', 'LOCK_IN', at, 0.91);
     expect(await calloutEventList(db, 'c1')).toEqual([
-      { type: 'WARNING', value: 0.4, at },
+      { type: 'LOCK_IN', value: 0.9, at },
       { type: 'LOCK_IN', value: 0.92, at: new Date(at.getTime() + 5000) },
     ]);
   });

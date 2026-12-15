@@ -100,9 +100,9 @@ function Card({ call, host }: { call: PublicCall; host: string }) {
           <div
             style={{
               display: 'flex', padding: '4px 22px', borderRadius: 18, fontSize: 56, color: '#ffffff',
-              backgroundColor: call.grade === 'B' ? 'transparent' : C.accent,
-              border: `3px solid ${call.grade === 'A+' ? C.bright : C.accent}`,
-              boxShadow: call.grade === 'A+' ? '0 0 36px rgba(139,92,246,0.75)' : 'none',
+              backgroundColor: C.accent,
+              border: `3px solid ${C.bright}`,
+              boxShadow: '0 0 36px rgba(139,92,246,0.75)',
             }}
           >
             {call.grade}
@@ -116,7 +116,6 @@ function Card({ call, host }: { call: PublicCall; host: string }) {
           </svg>
           <span style={{ color: resultColor }}>{t.outcome}</span>
           <ResultMark outcome={call.outcome} />
-          {t.pnl ? <span style={{ marginLeft: 12, fontSize: 28, fontWeight: 400, color: C.muted }}>{t.pnl}</span> : null}
         </div>
       </div>
 

@@ -2,15 +2,16 @@
 
 import type { MarketKind, MarketWindow } from '@dexup/core';
 import {
-  CandlestickSeries, ColorType, createChart, createSeriesMarkers, CrosshairMode, HistogramSeries, LineStyle,
-  type IChartApi, type IPriceLine, type ISeriesApi, type ISeriesMarkersPluginApi, type Time, type UTCTimestamp,
+  CandlestickSeries, ColorType, createChart, CrosshairMode, HistogramSeries, LineStyle,
+  type IChartApi, type IPriceLine, type ISeriesApi, type Time, type UTCTimestamp,
 } from 'lightweight-charts';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ResultSummary } from '../../../../engine/src/bus.ts';
 import { INTERVAL_SEC, type ChartInterval, type OHLCV } from '../../lib/bars';
-import { buildMarkers, CHART_COLORS, markersInRange, chartPalette, toCandles, toVolume, withAlpha, type ChartPalette } from '../../lib/chartData';
+import { buildTrades, buyLabel, CHART_COLORS, chartPalette, closeLabel, settledLabel, toCandles, toVolume, tradesInRange, withAlpha, type ChartPalette } from '../../lib/chartData';
 import { cn } from '../../lib/cn';
 import type { CallState } from '../../lib/live';
+import { TradeTags } from './tradeTags';
 import { WindowLines } from './windowLines';
 
 export type { ChartInterval } from '../../lib/bars';
@@ -32,7 +33,7 @@ interface Api {
   candles: ISeriesApi<'Candlestick'>;
   buy: ISeriesApi<'Histogram'>;
   sell: ISeriesApi<'Histogram'>;
-  markers: ISeriesMarkersPluginApi<Time>;
+  tags: TradeTags;
   lines: WindowLines;
   ptb: IPriceLine | null;
   /** First bar time and length last drawn, to update incrementally when only the tail moved. */
@@ -53,16 +54,17 @@ export function priceToBeatTitle(est: boolean): string {
 
 /**
  * Live BTC chart (lightweight-charts v5): candles, a buy (violet, up) vs sell (muted, down) volume
- * pane, the price-to-beat line, window start/close lines, and ▲/▼ grade markers coloured by result.
+ * pane, the price-to-beat line, window start/close lines, and each call drawn as a trade: a BUY tag
+ * on its candle, a zone on the winning side of the price to beat, and a CLOSE tag with the result.
  */
 export function LiveChart({ kind, bars, interval, window, priceToBeat, priceToBeatEst, calls, results, className }: LiveChartProps) {
   const el = useRef<HTMLDivElement>(null);
   const api = useRef<Api | null>(null);
   const [palette, setPalette] = useState<ChartPalette>(CHART_COLORS);
   const intervalSec = INTERVAL_SEC[interval];
-  const markers = useMemo(
-    () => markersInRange(buildMarkers(calls, results, intervalSec, kind, palette), bars, intervalSec),
-    [calls, results, intervalSec, kind, palette, bars],
+  const trades = useMemo(
+    () => tradesInRange(buildTrades(calls, results, kind), bars, intervalSec),
+    [calls, results, intervalSec, kind, bars],
   );
 
   useEffect(() => {
@@ -108,7 +110,9 @@ export function LiveChart({ kind, bars, interval, window, priceToBeat, priceToBe
     buy.priceScale().applyOptions({ scaleMargins: { top: 0.15, bottom: 0.05 } });
     const lines = new WindowLines(P);
     candles.attachPrimitive(lines);
-    api.current = { chart, candles, buy, sell, markers: createSeriesMarkers(candles, []), lines, ptb: null, drawn: null };
+    const tags = new TradeTags(P);
+    candles.attachPrimitive(tags);
+    api.current = { chart, candles, buy, sell, tags, lines, ptb: null, drawn: null };
     return () => {
       api.current = null;
       chart.remove();
@@ -155,18 +159,17 @@ export function LiveChart({ kind, bars, interval, window, priceToBeat, priceToBe
     });
   }, [priceToBeat, priceToBeatEst, palette]);
 
-  const markerKey = markers.map((m) => `${m.id}@${m.time}:${m.text}`).join('|');
   useEffect(() => {
-    api.current?.markers.setMarkers(markers.map((m) => ({ ...m, time: ts(m.time) })));
-    // Keyed on content: the bar range changes every second, the markers rarely.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [markerKey]);
+    api.current?.tags.set(trades, bars, intervalSec, palette);
+  }, [trades, bars, intervalSec, palette]);
+
+  const tagText = trades.map((t) => (t.outcome === null ? `${buyLabel(t)} | ${closeLabel(t)}` : settledLabel(t))).join('|');
 
   return (
     <div
       ref={el}
       data-testid="live-chart"
-      data-markers={markers.map((m) => m.text).join('|')}
+      data-markers={tagText}
       data-price-to-beat={priceToBeat === null ? '' : `${priceToBeat}${priceToBeatEst ? ' est' : ''}`}
       role="img"
       aria-label={`Live Bitcoin ${INTERVAL_LABEL[interval]} chart with callout markers`}

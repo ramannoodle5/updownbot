@@ -1,7 +1,7 @@
 import { INDICATORS, type Direction } from '@dexup/core';
-import { callHeadline, callSentence, outcomeWord } from '../../lib/callCopy';
+import { callHeadline, callSentence, localTime, sideWords, usdPrice } from '../../lib/callCopy';
 import { cn } from '../../lib/cn';
-import { centsFloor, priceOk, type CallSlot } from '../../lib/dash';
+import { centsFloor, priceOk } from '../../lib/dash';
 import { cents, marketLabel, polymarketUrl } from '../../lib/format';
 import type { CallState, LiveEvent } from '../../lib/live';
 import { buttonClass } from '../ui/Button';
@@ -16,19 +16,51 @@ const TONE: Record<Direction, { text: string; box: string; disc: string; icon: I
   DOWN: { text: 'text-down', box: 'border-down/60 bg-down/10', disc: 'bg-down/20 ring-down/50', icon: 'arrowDown' },
 };
 
-function Banner({ ev, direction }: { ev: LiveEvent; direction: Direction }) {
-  if (ev.type === 'WARNING') {
-    return (
-      <div role="alert" className="rounded-xl border border-down/50 bg-bg px-3.5 py-3 text-sm">
-        <p className="flex items-center gap-2 font-semibold text-down"><Icon name="alert" />Momentum turned against this call</p>
-        <p className="mt-1 text-muted">If you hold, you can sell on Polymarket. The call is still graded on the final result.</p>
-      </div>
-    );
-  }
+/** "$16.10": what $10 of shares at `price` pays if the call wins ($1 a share). */
+export function payoutOf10(price: number): string {
+  return `$${(10 / price).toFixed(2)}`;
+}
+
+/**
+ * The trade in three rows: ENTRY (buy the called side, the live price against the most it is worth
+ * paying), EXIT (hold to the close: on 109 burst calls, every early exit we tested made less), and
+ * what $10 pays if it wins.
+ */
+function TradeBox({ c, ask }: { c: CallState['call']; ask: number | null }) {
+  const t = TONE[c.direction];
+  const price = ask ?? c.askAtPublish;
+  const ok = ask === null || priceOk(ask, c.maxPrice);
+  const row = 'grid grid-cols-[4.25rem_1fr] items-baseline gap-x-3 py-2.5';
+  const label = 'text-[0.7rem] font-bold uppercase tracking-[0.14em] text-muted';
   return (
-    <div role="alert" className="rounded-xl border border-accent/60 bg-bg px-3.5 py-3 text-sm">
-      <p className="flex items-center gap-2 font-semibold text-text"><Icon name="bolt" className="text-accent-bright" />{direction} is at {cents(ev.value)}</p>
-      <p className="mt-1 text-muted">You can lock in profit by selling now, or hold for $1 at the close. Either way the call is graded on the result.</p>
+    <div data-testid="trade-box" className="mt-4 divide-y divide-border rounded-xl border border-border bg-surface-2/60 px-3.5">
+      <div className={row} data-testid="trade-entry">
+        <span className={label}>Entry</span>
+        <p className="flex flex-wrap items-baseline gap-x-2 tabular-nums">
+          <span className={cn('text-lg font-extrabold', t.text)}>Buy {c.direction}</span>
+          {ask !== null ? (
+            <span data-testid="poly-now" className={cn('inline-flex items-center gap-1 text-lg font-bold', ok ? 'text-text' : 'text-down')}>
+              {cents(ask)} now
+              <Icon name={ok ? 'check' : 'x'} label={ok ? 'worth it' : 'too high'} weight={3} className={ok ? 'text-accent-bright' : 'text-down'} />
+            </span>
+          ) : null}
+          <span className="text-xs text-muted">{ok ? `worth it up to ${centsFloor(c.maxPrice)}` : `too high now · worth it up to ${centsFloor(c.maxPrice)}`}</span>
+        </p>
+      </div>
+      <div className={row} data-testid="trade-exit">
+        <span className={label}>Exit</span>
+        <p className="text-sm leading-snug text-text">
+          <span className="font-bold">Hold to {localTime(c.window.end)}</span>
+          <span className="text-muted"> · pays $1 a share if Bitcoin is {sideWords(c.direction).toLowerCase()} {usdPrice(c.priceToBeat)}</span>
+        </p>
+      </div>
+      <div className={row} data-testid="trade-payout">
+        <span className={label}>$10 pays</span>
+        <p className="tabular-nums">
+          <span className="text-lg font-extrabold text-accent-bright">{payoutOf10(price)}</span>
+          <span className="text-sm text-muted"> if it wins</span>
+        </p>
+      </div>
     </div>
   );
 }
@@ -55,13 +87,11 @@ function CallHeadline({ c, size = 'lg' }: { c: CallState['call']; size?: 'lg' | 
 
 /**
  * The active call (spec §6.1), big and unmistakable: "CALL: DOWN" with the arrow and the call in one
- * plain sentence, then the grade, win chance, the most it is worth paying, the live Polymarket price
- * (hidden when no live ask), "Locked in · holds to settle" (one call per window), agreement, three
- * reasons, warnings and the lock-in nudge, and a link to the exact market.
+ * plain sentence, the grade and win chance, the trade (entry, exit, what $10 pays), agreement, three
+ * reasons, and a link to the exact market. No "sell now" nudge: holding to the close made more.
  */
-export function CalloutPanel({ active, events, ask }: { active: CallState; events: LiveEvent[]; ask: number | null }) {
+export function CalloutPanel({ active, ask }: { active: CallState; events?: LiveEvent[]; ask: number | null }) {
   const c = active.call;
-  const ok = ask !== null && priceOk(ask, c.maxPrice);
   return (
     <Card glow id="live-call" className="relative scroll-mt-4 p-3 pb-5 sm:p-4 sm:pb-6" data-testid="callout-panel" data-dir={c.direction}>
       <div className="flex items-center justify-between gap-3 px-2 pt-1 text-xs">
@@ -75,40 +105,17 @@ export function CalloutPanel({ active, events, ask }: { active: CallState; event
         <CallHeadline c={c} />
       </div>
       <div className="px-2">
-        <div className="mt-4 flex items-center gap-4">
+        <div className="mt-4 flex items-center gap-3">
           <GradeBadge grade={c.grade as ShownGrade} size="lg" />
-          <div className="min-w-0 space-y-0.5 tabular-nums">
-            <p className="text-lg font-semibold text-text">{`win chance ${Math.round(c.p * 100)}%`}</p>
-            <p className="font-semibold text-text">{`worth it up to ${centsFloor(c.maxPrice)}`}</p>
-          </div>
+          <p className="tabular-nums text-lg font-semibold text-text">{`win chance ${Math.round(c.p * 100)}%`}</p>
         </div>
-        {ask !== null ? (
-          <p data-testid="poly-now" className="mt-3 flex flex-wrap items-center gap-x-1.5 text-sm text-muted">
-            Polymarket now:
-            <span className={cn('inline-flex items-center gap-1 tabular-nums text-base font-semibold', ok ? 'text-accent-bright' : 'text-down')}>
-              {cents(ask)}
-              <Icon name={ok ? 'check' : 'x'} label={ok ? 'worth it' : 'too high'} weight={3} />
-            </span>
-            <span className="text-xs">{ok ? 'still worth it' : 'price too high now'}</span>
-          </p>
-        ) : null}
-        <p
-          data-testid="locked-chip"
-          className="mt-4 inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-2 px-3 py-1 text-xs font-semibold text-text"
-        >
-          <Icon name="lock" className="size-3.5 text-accent-bright" />Locked in · holds to settle
-        </p>
+        <TradeBox c={c} ask={ask} />
         <AgreementMeter agree={c.agree} total={INDICATORS.length} className="mt-5" />
         <ul className="mt-4 space-y-1.5 text-sm text-text/90">
           {c.reasons.slice(0, 3).map((r) => (
             <li key={r} className="flex gap-2"><Icon name="chevronRight" className="mt-0.5 text-accent-bright" />{r}</li>
           ))}
         </ul>
-        {events.length ? (
-          <div className="mt-4 space-y-2">
-            {events.map((e) => <Banner key={e.type} ev={e} direction={c.direction} />)}
-          </div>
-        ) : null}
         <a
           href={polymarketUrl(c.window.slug)}
           target="_blank"
@@ -118,48 +125,6 @@ export function CalloutPanel({ active, events, ask }: { active: CallState; event
           Open on Polymarket <Icon name="externalLink" className="size-4" />
         </a>
       </div>
-    </Card>
-  );
-}
-
-const RESULT: Record<'WIN' | 'LOSS' | 'VOID', { icon: IconName; cls: string }> = {
-  WIN: { icon: 'check', cls: 'border-accent/60 bg-accent/10 text-accent-bright' },
-  LOSS: { icon: 'x', cls: 'border-down/60 bg-down/10 text-down' },
-  VOID: { icon: 'minus', cls: 'border-border bg-surface-2 text-muted' },
-};
-
-/**
- * The window of the call closed. `settling`: the same call, waiting for its result (never a new read).
- * `settled`: Won / Lost / Void for about 10 s; then the panel goes back to the current window
- * (no call yet, with the next window's countdown) unless it already has a call.
- */
-export function SettledPanel({ slot }: { slot: CallSlot }) {
-  const c = slot.call.call;
-  const outcome = slot.state === 'settled' ? slot.call.outcome : null;
-  return (
-    <Card className="p-3 pb-5 sm:p-4 sm:pb-6" data-testid="settled-panel" data-state={slot.state} data-outcome={outcome ?? undefined}>
-      <p className="px-2 pt-1 text-xs font-semibold uppercase tracking-[0.16em] text-muted">{marketLabel(c.window.kind)} · window closed</p>
-      {outcome ? (
-        <div className={cn('mt-3 flex items-center gap-4 rounded-xl border px-4 py-5', RESULT[outcome].cls)}>
-          <span className="grid size-14 shrink-0 place-items-center rounded-full bg-current/15">
-            <Icon name={RESULT[outcome].icon} weight={3} className="size-9" />
-          </span>
-          <div className="min-w-0">
-            <h2 className="text-[2.15rem] font-extrabold leading-none tracking-tight">{outcomeWord(outcome)}</h2>
-            <p className="mt-2 text-sm font-medium text-text">{`${callHeadline(c.direction)} · grade ${c.grade}`}</p>
-            <p className="mt-0.5 text-xs text-muted">{`Called: ${callSentence(c)}`}</p>
-          </div>
-        </div>
-      ) : (
-        <>
-          <p className="mt-3 flex items-center gap-2 px-2 text-sm font-semibold text-text">
-            <Icon name="clock" className="text-muted" />Window closed: waiting for the result
-          </p>
-          <div className="mt-3">
-            <CallHeadline c={c} size="md" />
-          </div>
-        </>
-      )}
     </Card>
   );
 }

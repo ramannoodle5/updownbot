@@ -4,10 +4,11 @@ import { Bus, type LiveMessage } from '../src/bus.ts';
 import type { CalloutRow } from '../src/db/repo.ts';
 import type { MarketResult } from '../src/polymarket/gamma.ts';
 import { toResultSummary } from '../src/bus.ts';
-import { UNRESOLVED_WARN_SEC, holdPnl, startResolver } from '../src/resolver.ts';
+import { PRICES_RETRY_SEC, UNRESOLVED_WARN_SEC, holdPnl, startResolver } from '../src/resolver.ts';
+import type { EventPrices } from '../src/polymarket/gamma.ts';
 import { calloutRow } from './fixtures/calloutRow.ts';
 
-function setup(rows: CalloutRow[], outcomes: Record<string, MarketResult | null>, nowSec: number) {
+function setup(rows: CalloutRow[], outcomes: Record<string, MarketResult | null>, nowSec: number, prices?: (slug: string) => EventPrices) {
   const bus = new Bus();
   const msgs: LiveMessage[] = [];
   bus.on('message', (m) => msgs.push(m));
@@ -15,6 +16,7 @@ function setup(rows: CalloutRow[], outcomes: Record<string, MarketResult | null>
   const settled: [string, MarketResult][] = [];
   const asked: string[] = [];
   const logs: string[] = [];
+  const recorded: [string, number, number][] = [];
   let now = nowSec;
   const pending = new Map(rows.map((r) => [r.id, r]));
   const resolver = startResolver({
@@ -29,12 +31,16 @@ function setup(rows: CalloutRow[], outcomes: Record<string, MarketResult | null>
       return true;
     },
     bus,
+    ...(prices ? {
+      eventPrices: async (slug: string) => prices(slug),
+      recordSettlement: async (slug: string, ptb: number, fin: number) => void recorded.push([slug, ptb, fin]),
+    } : {}),
     onSettled: (row, result) => void settled.push([row.id, result]),
     nowSec: () => now,
     everyMs: 0, // no timer: tests drive runOnce
     log: (m) => void logs.push(m),
   });
-  return { resolver, msgs, resolved, settled, asked, logs, setNow: (s: number) => void (now = s) };
+  return { resolver, msgs, resolved, settled, asked, logs, recorded, setNow: (s: number) => void (now = s) };
 }
 
 describe('resolver', () => {
@@ -47,6 +53,32 @@ describe('resolver', () => {
     expect(holdPnl(0.52, 'VOID')).toBeCloseTo(shares * 0.5 - (100 + fee), 12);
     expect(holdPnl(0.4, 'VOID')).toBeGreaterThan(0); // bought under 50¢: a void still gains
     expect(holdPnl(0.6, 'VOID')).toBeLessThan(0);
+  });
+
+  it("records Polymarket's price to beat and final price at settlement; retries on later runs until they are out", async () => {
+    const a = calloutRow();
+    const b = calloutRow({ id: 'b', slug: 'b' });
+    let bOut = false;
+    const s = setup([a, b], { [a.slug]: 'UP', b: 'DOWN' }, a.windowEnd + 130, (slug) =>
+      slug === a.slug ? { priceToBeat: 45_440.5, finalPrice: 45_520.27 } : bOut ? { priceToBeat: 1, finalPrice: 2 } : { priceToBeat: 3, finalPrice: null });
+    await s.resolver.runOnce();
+    expect(s.recorded).toEqual([[a.slug, 45_440.5, 45_520.27]]);
+    bOut = true;
+    await s.resolver.runOnce();
+    expect(s.recorded).toEqual([[a.slug, 45_440.5, 45_520.27], ['b', 1, 2]]);
+    await s.resolver.runOnce();
+    expect(s.recorded).toHaveLength(2); // done: not asked again
+  });
+
+  it('gives up on missing settlement prices after PRICES_RETRY_SEC (the result itself is already recorded)', async () => {
+    const a = calloutRow();
+    const s = setup([a], { [a.slug]: 'UP' }, a.windowEnd + 130, () => ({ priceToBeat: null, finalPrice: null }));
+    await s.resolver.runOnce();
+    expect(s.resolved).toHaveLength(1);
+    s.setNow(a.windowEnd + 130 + PRICES_RETRY_SEC);
+    await s.resolver.runOnce();
+    expect(s.logs.some((l) => l.includes("settlement prices still missing"))).toBe(true);
+    expect(s.recorded).toEqual([]);
   });
 
   it('UP outcome on UP call → WIN with pnl', async () => {

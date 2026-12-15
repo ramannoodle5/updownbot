@@ -1,6 +1,9 @@
-import type { MarketKind } from '@dexup/core';
+import type { Direction, MarketKind } from '@dexup/core';
 import type { OHLCV } from './bars';
+import { localTime } from './callCopy';
+import { cents } from './format';
 import type { CallState, Outcome } from './live';
+import { isShownGrade } from './stats';
 import type { ResultSummary } from '../../../engine/src/bus.ts';
 
 /**
@@ -57,69 +60,78 @@ export function toVolume(bars: readonly OHLCV[]): { buy: VolPoint[]; sell: VolPo
   };
 }
 
-/** The marker label: the grade letter alone. The result is shown by the marker colour, never emoji. */
-export function markerText(grade: string): string {
-  return grade;
+/**
+ * One call on the chart, drawn as a trade: a BUY tag on the candle it was called, a zone to the
+ * window's close on the winning side of the price to beat, and a CLOSE tag with the result.
+ */
+export interface ChartTrade {
+  id: string;
+  direction: Direction;
+  /** When the call was made (unix s). */
+  entrySec: number;
+  /** The window's close (unix s): the exit (holding to the close made more than selling early). */
+  endSec: number;
+  priceToBeat: number;
+  /** What a share cost: the 10 s fill when known, else the ask when the call was made. */
+  entry: number;
+  outcome: Outcome | null;
 }
 
-export interface CallMarker {
-  id: string;
-  time: number;
-  position: 'aboveBar' | 'belowBar';
-  shape: 'arrowUp' | 'arrowDown';
-  color: string;
-  text: string;
+/** "BUY UP 62¢". */
+export function buyLabel(t: Pick<ChartTrade, 'direction' | 'entry'>): string {
+  return `BUY ${t.direction} ${cents(t.entry)}`;
+}
+
+/** Profit on a winning share bought at `entry`, in percent: 62¢ gives 61 (pays $1). */
+export function winPct(entry: number): number {
+  return Math.round((1 / entry - 1) * 100);
+}
+
+/** A settled call in one tag: "UP 76¢ · WON +32%", "DOWN 52¢ · LOST", "UP 60¢ · VOID". */
+export function settledLabel(t: Pick<ChartTrade, 'direction' | 'entry' | 'outcome'>): string {
+  const r = t.outcome === 'WIN' ? `WON +${winPct(t.entry)}%` : t.outcome === 'LOSS' ? 'LOST' : 'VOID';
+  return `${t.direction} ${cents(t.entry)} · ${r}`;
+}
+
+/** "CLOSE 12:25 AM" while open, then "WON +61%", "LOST" or "VOID". */
+export function closeLabel(t: Pick<ChartTrade, 'endSec' | 'entry' | 'outcome'>, timeZone?: string): string {
+  if (t.outcome === 'WIN') return `WON +${winPct(t.entry)}%`;
+  if (t.outcome === 'LOSS') return 'LOST';
+  if (t.outcome === 'VOID') return 'VOID';
+  return `CLOSE ${localTime(t.endSec, timeZone)}`;
 }
 
 /**
- * One marker per call of this market at its publish time (snapped to the candle that holds it):
- * ▲ below the bar for UP, ▼ above the bar for DOWN. Colour is the result: win in the accent (up)
- * colour, loss in the down colour, pending or void muted. Calls the socket sent win over result rows
- * for the same id; an outcome from either is shown.
+ * This market's shown (A+) calls as trades, oldest first. Calls the socket sent win over result
+ * rows for the same id; an outcome from either is shown.
  */
-export function buildMarkers(
-  calls: readonly CallState[],
-  results: readonly ResultSummary[],
-  intervalSec: number,
-  kind: MarketKind,
-  colors: Pick<ChartPalette, 'up' | 'down' | 'muted'> = CHART_COLORS,
-): CallMarker[] {
-  const byId = new Map<string, { publishedSec: number; direction: 'UP' | 'DOWN'; grade: string; outcome: Outcome | null }>();
+export function buildTrades(calls: readonly CallState[], results: readonly ResultSummary[], kind: MarketKind): ChartTrade[] {
+  const byId = new Map<string, ChartTrade>();
   for (const r of results) {
-    if (r.kind !== kind) continue;
-    byId.set(r.id, { publishedSec: r.publishedSec, direction: r.direction, grade: r.grade, outcome: r.outcome });
-  }
-  for (const c of calls) {
-    if (c.call.window.kind !== kind) continue;
-    const prev = byId.get(c.call.id);
-    byId.set(c.call.id, {
-      publishedSec: c.call.publishedSec,
-      direction: c.call.direction,
-      grade: c.call.grade,
-      outcome: c.outcome ?? prev?.outcome ?? null,
+    if (r.kind !== kind || !isShownGrade(r.grade)) continue;
+    byId.set(r.id, {
+      id: r.id, direction: r.direction, entrySec: r.publishedSec, endSec: r.windowEnd, priceToBeat: r.priceToBeat,
+      entry: r.entryFill ?? r.askAtPublish, outcome: r.outcome,
     });
   }
-  return [...byId.entries()]
-    .map(([id, m]) => {
-      const up = m.direction === 'UP';
-      return {
-        id,
-        time: Math.floor(m.publishedSec / intervalSec) * intervalSec,
-        position: up ? 'belowBar' : 'aboveBar',
-        shape: up ? 'arrowUp' : 'arrowDown',
-        color: m.outcome === 'WIN' ? colors.up : m.outcome === 'LOSS' ? colors.down : colors.muted,
-        text: markerText(m.grade),
-      } satisfies CallMarker;
-    })
-    .sort((a, b) => a.time - b.time || a.id.localeCompare(b.id));
+  for (const c of calls) {
+    const k = c.call;
+    if (k.window.kind !== kind || !isShownGrade(k.grade)) continue;
+    const prev = byId.get(k.id);
+    byId.set(k.id, {
+      id: k.id, direction: k.direction, entrySec: k.publishedSec, endSec: k.window.end, priceToBeat: k.priceToBeat,
+      entry: prev?.entry ?? k.askAtPublish, outcome: c.outcome ?? prev?.outcome ?? null,
+    });
+  }
+  return [...byId.values()].sort((a, b) => a.entrySec - b.entrySec || a.id.localeCompare(b.id));
 }
 
-/** Markers within the loaded candles, [first bar, last bar + interval): others would snap to an edge. */
-export function markersInRange(markers: readonly CallMarker[], bars: readonly OHLCV[], intervalSec: number): CallMarker[] {
+/** Trades whose call falls within the loaded candles, [first bar, last bar + interval). */
+export function tradesInRange(trades: readonly ChartTrade[], bars: readonly OHLCV[], intervalSec: number): ChartTrade[] {
   const first = bars[0];
   const last = bars.at(-1);
   if (!first || !last) return [];
-  return markers.filter((m) => m.time >= first.t && m.time < last.t + intervalSec);
+  return trades.filter((t) => t.entrySec >= first.t && t.entrySec < last.t + intervalSec);
 }
 
 /**

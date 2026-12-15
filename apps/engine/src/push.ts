@@ -65,12 +65,8 @@ export function calloutPayload(call: PublishedCall, nowSec: number): PushPayload
   };
 }
 
-export function eventPayload(call: PublishedCall, type: 'WARNING' | 'LOCK_IN', value: number): PushPayload {
-  const title =
-    type === 'WARNING'
-      ? `⚠ Momentum turned against your ${label(call)} ${call.direction} call`
-      : `⚡ ${label(call)} ${call.direction} is at ${cents(value)}. Lock in profit or hold for $1`;
-  return { title, body: '', url: appUrl(call) };
+export function eventPayload(call: PublishedCall, _type: 'LOCK_IN', value: number): PushPayload {
+  return { title: `⚡ ${label(call)} ${call.direction} is at ${cents(value)}. On track: hold for $1 at the close`, body: '', url: appUrl(call) };
 }
 
 /** VAPID keys from env, or null (push disabled) unless all three are set. */
@@ -115,7 +111,7 @@ export class Push {
     if (this.calls.size > KEEP_CALLS) this.calls.delete(this.calls.keys().next().value!);
   }
 
-  async sendEventPush(callId: string, type: 'WARNING' | 'LOCK_IN', value: number): Promise<void> {
+  async sendEventPush(callId: string, type: 'LOCK_IN', value: number): Promise<void> {
     const call = this.calls.get(callId);
     if (!call) {
       this.log(`${type} for unknown call ${callId}: not pushed`);

@@ -1,6 +1,6 @@
 import { config, gradeRules, takerFee, worthIt, type MarketWindow } from '@dexup/core';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { callWindowRule, NO_CALL_HEADLINE, warmupLine, whyNoCall, type ScanRead } from '../src/lib/scanReason';
+import { callWindowRule, leanHeadline, NO_CALL_HEADLINE, warmupLine, whyNoCall, type ScanRead } from '../src/lib/scanReason';
 
 const scan = (o: Partial<ScanRead> = {}): ScanRead => ({
   kind: '5m', direction: 'UP', grade: 'C', agree: 12, total: 31, askUp: 0.5, askDown: 0.5, ...o,
@@ -21,19 +21,23 @@ afterEach(() => {
   config.minEdgeByKind = saved.edge;
 });
 
-describe('whyNoCall: a no-call never reads like a call', () => {
-  it('always the same plain headline, whatever the read', () => {
-    for (const s of [null, scan(), scan({ grade: 'A+', p: 0.8, direction: 'DOWN', agree: 30 }), scan({ warming: true })]) {
-      expect(whyNoCall(s, at).headline).toBe('No call yet for this window');
+describe('whyNoCall: the headline is the lean, never a call', () => {
+  it('"Leaning UP/DOWN" from the live read; the plain no-call words without a read or while warming', () => {
+    expect(whyNoCall(scan(), at)).toMatchObject({ headline: 'Leaning UP', lean: 'UP' });
+    expect(whyNoCall(scan({ grade: 'A+', p: 0.8, direction: 'DOWN', agree: 30 }), at)).toMatchObject({ headline: 'Leaning DOWN', lean: 'DOWN' });
+    expect(whyNoCall(scan({ direction: 'DOWN' }), { nowSec: W.end - 30, window: W })).toMatchObject({ headline: 'Leaning DOWN' }); // too late still leans
+    for (const s of [null, scan({ warming: true })]) {
+      expect(whyNoCall(s, at)).toMatchObject({ headline: 'No call yet for this window', lean: null });
     }
     expect(NO_CALL_HEADLINE).toBe('No call yet for this window');
+    expect(leanHeadline('UP')).toBe('Leaning UP');
   });
 
-  it('Pro gets no lean, grade or win chance at all (no adminRead), only agreement and the reason', () => {
+  it('Pro gets the lean but no grade or win chance (no adminRead), only agreement and the reason', () => {
     const r = whyNoCall(scan({ grade: 'A+', p: 0.97, direction: 'DOWN', agree: 30, askDown: 0.5 }), at);
     expect(r.adminRead).toBeNull();
-    expect(r).toMatchObject({ agree: 30, total: 31 });
-    expect(JSON.stringify(r)).not.toMatch(/DOWN|97|A\+/);
+    expect(r).toMatchObject({ agree: 30, total: 31, lean: 'DOWN' });
+    expect(JSON.stringify(r)).not.toMatch(/97|A\+/);
   });
 
   it('admin gets the live read: lean, p, grade letter, n/31 (C/D included, also while warming)', () => {

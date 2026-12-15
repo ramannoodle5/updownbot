@@ -2,7 +2,7 @@ import type { PublishedCall, Venue } from '@dexup/core';
 import { and, asc, desc, eq, gte, isNotNull, isNull, lt, lte, sql } from 'drizzle-orm';
 import type { Db } from './client.ts';
 import {
-  bars1m, bars1s, calloutEvents, callouts, dailyHashes, engineState, hiddenSignals, profiles, pushSubscriptions, scalpResults,
+  bars1m, bars1s, calloutEvents, callouts, dailyHashes, engineState, hiddenSignals, marketSettlements, profiles, pushSubscriptions, scalpResults,
 } from './schema.ts';
 
 export type CalloutRow = typeof callouts.$inferSelect;
@@ -49,7 +49,12 @@ export async function resolveCallout(
   return r.length > 0;
 }
 
-export async function insertEvent(db: Db, calloutId: string, type: 'WARNING' | 'LOCK_IN', at: Date, value: number): Promise<void> {
+/** Polymarket's official price to beat and final price of a settled window (first write wins). */
+export async function recordSettlement(db: Db, slug: string, priceToBeat: number, finalPrice: number): Promise<void> {
+  await db.insert(marketSettlements).values({ slug, priceToBeat, finalPrice }).onConflictDoNothing();
+}
+
+export async function insertEvent(db: Db, calloutId: string, type: 'LOCK_IN', at: Date, value: number): Promise<void> {
   await db.insert(calloutEvents).values({ calloutId, type, at, value });
 }
 
@@ -188,10 +193,11 @@ export async function calloutById(db: Db, id: string): Promise<CalloutRow | null
 /** Settled callouts, newest first. `publishedBeforeSec` keeps only calls published at or before it. */
 export async function recentResults(
   db: Db,
-  opts: { limit: number; publicOnly: boolean; publishedBeforeSec?: number },
+  opts: { limit: number; publicOnly: boolean; publishedBeforeSec?: number; kind?: '5m' | '15m' },
 ): Promise<CalloutRow[]> {
   const conds = [isNotNull(callouts.outcome)];
   if (opts.publicOnly) conds.push(eq(callouts.public, true));
+  if (opts.kind) conds.push(eq(callouts.kind, opts.kind));
   if (opts.publishedBeforeSec !== undefined) conds.push(lte(callouts.publishedAt, new Date(opts.publishedBeforeSec * 1000)));
   return db.select().from(callouts).where(and(...conds)).orderBy(desc(callouts.publishedAt)).limit(opts.limit);
 }
@@ -201,7 +207,7 @@ export async function setDailyHashUrl(db: Db, day: string, url: string): Promise
   await db.update(dailyHashes).set({ githubUrl: url }).where(and(eq(dailyHashes.day, day), isNull(dailyHashes.githubUrl)));
 }
 
-/** A call's recorded warnings and lock-in nudges, oldest first (a resume restores them, so none repeats). */
+/** A call's recorded alerts, oldest first (a resume restores them, so none repeats). Old rows may hold WARNING. */
 export async function calloutEventList(db: Db, calloutId: string): Promise<{ type: 'WARNING' | 'LOCK_IN'; value: number; at: Date }[]> {
   return db.select({ type: calloutEvents.type, value: calloutEvents.value, at: calloutEvents.at })
     .from(calloutEvents).where(eq(calloutEvents.calloutId, calloutId)).orderBy(asc(calloutEvents.at), asc(calloutEvents.id));

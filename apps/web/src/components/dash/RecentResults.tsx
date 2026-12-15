@@ -2,6 +2,7 @@ import type { MarketKind } from '@dexup/core';
 import { EMPTY_RECORD } from '../../lib/copy';
 import type { ResultSummary } from '../../../../engine/src/bus.ts';
 import { cn } from '../../lib/cn';
+import { RESULTS_PER_MARKET } from '../../lib/live';
 import { Icon, type IconName } from '../ui/Icon';
 
 const ICON: Record<ResultSummary['outcome'], { name: IconName; label: string; cls: string }> = {
@@ -10,9 +11,9 @@ const ICON: Record<ResultSummary['outcome'], { name: IconName; label: string; cl
   VOID: { name: 'minus', label: 'void', cls: 'border-border bg-surface-2 text-muted' },
 };
 
-/** The last 10 settled calls for this market, newest first. */
+/** The last 25 settled calls for this market, newest first. */
 export function RecentResults({ results, kind }: { results: ResultSummary[]; kind: MarketKind }) {
-  const last = results.filter((r) => r.kind === kind).slice(0, 10);
+  const last = results.filter((r) => r.kind === kind).slice(0, RESULTS_PER_MARKET);
   return (
     <div>
       <p className="text-xs font-medium uppercase tracking-wider text-muted">Recent</p>

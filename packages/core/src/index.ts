@@ -1,7 +1,7 @@
 export * from './types';
 export * from './window';
 export { default as config } from './config';
-export type { Config, GradeRule } from './config';
+export type { CallRule, Config, GradeRule, ModelCallRule } from './config';
 export { BarAggregator, HISTORY_1M_BARS, MIN_HISTORY_RUN_1M, modelHistory1m, resample, twap60, withHistory1m } from './bars';
 export type { BarAggregatorOptions, PriceSource } from './bars';
 export * as ta from './ta';
@@ -17,6 +17,8 @@ export type { Grade, Direction, Evaluation } from './evaluate';
 export { takerFee, worthIt, avgFill, minEdgeFor } from './market';
 export type { Level } from './market';
 export { initWindow, stepWindow } from './state';
+export { burstSignal, burstZ } from './burst';
+export type { Burst, BurstRule } from './burst';
 export type {
   TickInput,
   WindowPhase,

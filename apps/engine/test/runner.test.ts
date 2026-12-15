@@ -1,8 +1,8 @@
 import { EventEmitter } from 'node:events';
 import {
-  type Bar, type Level, type MarketKind, type MarketWindow, type ModelSpec, type PublishedCall, type Trade, type Venue, ExchangeClock, V0_MODEL, config, twap60,
+  type Bar, type Level, type MarketKind, type MarketWindow, type ModelSpec, type PublishedCall, type Trade, type Venue, ExchangeClock, V0_MODEL, burstZ, config, twap60,
 } from '@dexup/core';
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { makeBars } from '../../../packages/core/test/fixtures.ts';
 import { Bus, type LiveMessage } from '../src/bus.ts';
 import type { FeedHubEvents } from '../src/feeds/hub.ts';
@@ -11,6 +11,12 @@ import type { CalloutRow } from '../src/db/repo.ts';
 import { DB_STATEMENT_TIMEOUT_MS } from '../src/db/client.ts';
 import { BAR_GRACE_MS, DB_TIMEOUT_MS, INSERT_TIMEOUT_MS, Runner, msToNextBarSecond, type RunnerRepo } from '../src/runner.ts';
 import { calloutRow } from './fixtures/calloutRow.ts';
+
+// These tests drive publishing, fills and persistence with the model's graded calls (first seconds
+// of a window). The live 5m burst rule has its own test at the end of this file.
+const liveRules = { ...config.callRules };
+beforeAll(() => { config.callRules = { '5m': 'grades', '15m': 'grades' }; });
+afterAll(() => { config.callRules = liveRules; });
 
 const T0 = 1_765_584_000; // multiple of 900: both 5m and 15m windows open at T0 + 3600
 const OPEN = T0 + 3600;
@@ -321,6 +327,40 @@ describe('Runner', () => {
     r.runner.stop();
   });
 
+  it('the official price to beat replaces the estimate when Polymarket publishes it, even after a call; the call keeps what it recorded', async () => {
+    const bars = strongUptrend();
+    const base = twap60(bars, OPEN)!;
+    let published: number | null = null; // Polymarket publishes ~45 s in
+    const r = setup({ chainlink: (ts) => (ts === OPEN ? published : null) });
+    await r.play(bars, OPEN, OPEN + 120);
+    const call = r.callouts().find((c) => c.window.kind === '5m')!;
+    expect(call.priceToBeat).toBeCloseTo(base, 9); // recorded before the official value was out
+    published = base - 14.5;
+    await r.play(bars, OPEN + 121, OPEN + 122);
+    const win5 = r.msgs.filter((m) => m.t === 'window' && m.window.kind === '5m' && m.window.start === OPEN);
+    expect(win5.at(-1)).toMatchObject({ priceToBeat: base - 14.5, priceToBeatEst: false });
+    expect(r.runner.snapshotState().windows.find((w) => w.window.kind === '5m')).toMatchObject({ priceToBeat: base - 14.5, priceToBeatEst: false });
+    expect(r.logs).toContain(`price to beat btc-updown-5m-${OPEN}: official ${(base - 14.5).toFixed(2)}, exchange ${base.toFixed(2)} (gap 14.50)`);
+    r.runner.stop();
+  });
+
+  it("the next window's estimate is the exchange twap60 minus the last measured gap; a wild gap is ignored", async () => {
+    const bars = flat(1200, OPEN - 900).concat(flat(700, OPEN + 300));
+    const next = OPEN + 300;
+    const official = new Map<number, number>();
+    const r = setup({ chainlink: (ts) => official.get(ts) ?? null });
+    await r.play(bars, OPEN, OPEN + 10);
+    official.set(OPEN, twap60(bars, OPEN)! - 15);
+    await r.play(bars, OPEN + 11, next);
+    const est = r.msgs.filter((m) => m.t === 'window' && m.window.kind === '5m' && m.window.start === next).at(-1);
+    expect(est).toMatchObject({ priceToBeatEst: true });
+    expect((est as { priceToBeat: number }).priceToBeat).toBeCloseTo(twap60(bars, next)! - 15, 6);
+    official.set(next, twap60(bars, next)! - 5_000); // bad data: shown (it is Polymarket's), gap not learned
+    await r.play(bars, next + 1, next + 2);
+    expect(r.logs.some((l) => l.includes('gap too large, not used'))).toBe(true);
+    r.runner.stop();
+  });
+
   it('scan messages carry the win chance (p in the leaning direction, pUp) but never an edge', async () => {
     const r = setup();
     await r.play(strongUptrend(), OPEN, OPEN + 60);
@@ -512,7 +552,7 @@ describe('Runner', () => {
     expect(INSERT_TIMEOUT_MS).toBeGreaterThanOrEqual(DB_STATEMENT_TIMEOUT_MS + 1000);
   });
 
-  it('a call that failed to persist never emits WARNING/LOCK_IN', async () => {
+  it('a call that failed to persist never emits LOCK_IN', async () => {
     const control = setup({ bid: 0.95 });
     await control.play(strongUptrend(), OPEN, OPEN + 240, () => control.msgs.some((m) => m.t === 'event'));
     expect(control.msgs.find((m) => m.t === 'event')).toMatchObject({ type: 'LOCK_IN', value: 0.95 });
@@ -529,37 +569,37 @@ describe('Runner', () => {
     r.runner.stop();
   });
 
-  it('restart mid-window resumes the call on record (warnings, snapshot, scalps), never a second call', async () => {
+  it('restart mid-window resumes the call on record (alerts, snapshot, scalps), never a second call', async () => {
     const slug = `btc-updown-5m-${OPEN}`;
     const existing = calloutRow({
       id: slug, slug, kind: '5m', windowStart: OPEN, windowEnd: OPEN + 300, direction: 'DOWN',
       publishedAt: new Date((OPEN + 10) * 1000), priceToBeat: 99_999, entryFill: 0.47, public: true,
     });
-    const r = setup({ publicMode: false, repo: { existing } });
+    const r = setup({ publicMode: false, repo: { existing }, bid: 0.95 });
     await r.play(strongUptrend(), OPEN + 30, OPEN + 60);
     expect(r.db.of('calloutById').map(([id]) => id)).toContain(slug);
     expect(r.db.of('insertCallout').filter(([c]) => (c as PublishedCall).id === slug)).toEqual([]);
-    // The strong uptrend is against the resumed DOWN call: one warning for the real call.
-    const warnings = r.msgs.filter((m) => m.t === 'event' && m.callId === slug);
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]).toMatchObject({ type: 'WARNING' });
-    expect(r.db.of('insertEvent').map(([id, type]) => [id, type])).toEqual([[slug, 'WARNING']]);
+    // The strong uptrend is against the resumed DOWN call: no warning (removed); the lock-in nudge still works.
+    const alerts = r.msgs.filter((m) => m.t === 'event' && m.callId === slug);
+    expect(alerts.map((m) => m.t === 'event' && m.type)).toEqual(['LOCK_IN']);
+    expect(r.db.of('insertEvent').filter(([id]) => id === slug).map(([id, type]) => [id, type])).toEqual([[slug, 'LOCK_IN']]);
     const snap = r.runner.snapshotState().calls.find((c) => c.call.id === slug)!;
     expect(snap.public).toBe(true); // as recorded, not the current PUBLIC_MODE
-    const w0 = warnings[0]!;
-    expect(snap.events).toEqual([{ type: 'WARNING', value: w0.t === 'event' ? w0.value : NaN, ts: expect.any(Number) }]);
+    expect(snap.events).toEqual([{ type: 'LOCK_IN', value: 0.95, ts: expect.any(Number) }]);
     expect(snap.call).toMatchObject({ direction: 'DOWN', publishedSec: OPEN + 10, priceToBeat: 99_999, p: existing.p });
     expect(r.onResume).toEqual([[snap.call, `${slug}-down`, 0.47]]);
     expect(r.onCallout.filter(([c]) => c.id === slug)).toEqual([]);
     r.runner.stop();
 
-    // Already warned before the restart: not warned again.
-    const again = setup({ repo: { existing, existingEvents: [{ type: 'WARNING', value: 0.41, at: new Date((OPEN + 20) * 1000) }] } });
+    // Lock-in already sent before the restart: not sent again, and the banner survives. An old WARNING row is dropped.
+    const again = setup({ bid: 0.95, repo: { existing, existingEvents: [
+      { type: 'WARNING', value: 0.41, at: new Date((OPEN + 15) * 1000) },
+      { type: 'LOCK_IN', value: 0.93, at: new Date((OPEN + 20) * 1000) },
+    ] } });
     await again.play(strongUptrend(), OPEN + 30, OPEN + 60);
-    expect(again.msgs.filter((m) => m.t === 'event')).toEqual([]);
-    // The banner survives the restart: the snapshot still carries the earlier warning.
+    expect(again.msgs.filter((m) => m.t === 'event' && m.callId === slug)).toEqual([]);
     expect(again.runner.snapshotState().calls.find((c) => c.call.id === slug)!.events)
-      .toEqual([{ type: 'WARNING', value: 0.41, ts: OPEN + 20 }]);
+      .toEqual([{ type: 'LOCK_IN', value: 0.93, ts: OPEN + 20 }]);
     again.runner.stop();
   });
 
@@ -893,9 +933,9 @@ describe('Runner warm-up gate (seen live: a call at p = 0.98 minutes after a col
     r.runner.stop();
   }, 15_000); // ~1 s alone: 960 ticks of two cold evaluations
 
-  it('an open call gets no WARNING from a context that is still warming (lock-in still works)', async () => {
+  it('an open call still gets its lock-in nudge while the context is warming', async () => {
     const slug = `btc-updown-5m-${OPEN}`;
-    // A DOWN call on record, against the strong uptrend: a warmed runner warns (see the resume test).
+    // A DOWN call on record, against the strong uptrend.
     const existing = calloutRow({
       id: slug, slug, kind: '5m', windowStart: OPEN, windowEnd: OPEN + 300, direction: 'DOWN',
       publishedAt: new Date((OPEN + 10) * 1000), priceToBeat: 99_999, entryFill: 0.47, public: true,
@@ -965,6 +1005,45 @@ describe('5m and 15m are separate markets: neither call blocks or alters the oth
     } finally {
       config.gradesByKind = tuned.grades;
       config.minEdgeByKind = tuned.edge;
+    }
+  });
+});
+
+/** An hour of chop, then a sharp jump from 0:00 (30 s before the 5m burst is measured at 0:30). */
+function burstUp(): Bar[] {
+  const chop = makeBars({ n: 3600, drift: 0, buyShare: 0.5, seed: 11 });
+  const end = chop[chop.length - 1]!;
+  return [...chop, ...makeBars({ n: 300, drift: 3.0, buyShare: 0.7, seed: 12, volPerSec: 6, t0: end.t + 1, p0: end.c })];
+}
+
+describe('live 5m burst rule', () => {
+  it('measures the burst once at 0:30 and publishes an A+ call its way', async () => {
+    config.callRules = { ...liveRules };
+    try {
+      const bars = burstUp();
+      expect(burstZ(bars.filter((b) => b.t <= OPEN + 30), 30, OPEN + 30)).toBeGreaterThan(2);
+      const r = setup({});
+      await r.play(bars, OPEN, OPEN + 60, r.fiveMinCalled);
+      const call = r.callouts().find((c) => c.window.kind === '5m');
+      expect(call).toMatchObject({ direction: 'UP', grade: 'A+', modelVersion: 'burst-z2', p: 0.83 });
+      expect(call!.publishedSec).toBeGreaterThanOrEqual(OPEN + 30);
+      expect(call!.publishedSec).toBeLessThanOrEqual(OPEN + 40);
+      expect(r.logs.some((l) => /^burst btc-updown-5m-\d+: [\d.]+ normal minutes: UP call$/.test(l) && l.includes(`${OPEN}`))).toBe(true);
+      r.runner.stop();
+    } finally {
+      config.callRules = { '5m': 'grades', '15m': 'grades' };
+    }
+  });
+
+  it('a quiet market makes no 5m call', async () => {
+    config.callRules = { ...liveRules };
+    try {
+      const r = setup({});
+      await r.play(flat(3600), OPEN, OPEN + 60);
+      expect(r.callouts().filter((c) => c.window.kind === '5m')).toEqual([]);
+      r.runner.stop();
+    } finally {
+      config.callRules = { '5m': 'grades', '15m': 'grades' };
     }
   });
 });
