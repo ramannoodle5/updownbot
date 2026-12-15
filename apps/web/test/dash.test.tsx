@@ -4,7 +4,7 @@ import { cleanup, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ResultSummary } from '../../engine/src/bus.ts';
 import { AgreementMeter } from '../src/components/dash/AgreementMeter';
-import { CalloutPanel, CallStrip, payoutOf10 } from '../src/components/dash/CalloutPanel';
+import { backOf10, CalloutPanel, CallStrip, payoutOf10 } from '../src/components/dash/CalloutPanel';
 import { IndicatorDrawer } from '../src/components/dash/IndicatorDrawer';
 import { MarketTabs } from '../src/components/dash/MarketTabs';
 import { RecentResults } from '../src/components/dash/RecentResults';
@@ -17,6 +17,9 @@ import {
 } from '../src/lib/dash';
 import type { CallState } from '../src/lib/live';
 import { parsePushBody } from '../src/lib/pushSub';
+import { BurstSlider } from '../src/components/dash/BurstSlider';
+import { burstShown, parseBurst } from '../src/lib/burst';
+import { fireEvent } from '@testing-library/react';
 import { DEFAULT_PREFS, loadPrefs, savePrefs, shouldAlert, vapidKeyBytes } from '../src/lib/alerts';
 
 afterEach(cleanup);
@@ -97,8 +100,24 @@ describe('CalloutPanel: an active call is big and unmistakable', () => {
 
   it('EXIT: hold to the close, with the price to beat; and what $10 pays at the live price', () => {
     render(<CalloutPanel active={active({ direction: 'DOWN', priceToBeat: 47_269.12 })} events={[]} ask={0.5} />);
-    expect(screen.getByTestId('trade-exit').textContent).toBe(`ExitHold to ${localTime(w5.end)} · pays $1 a share if Bitcoin is below $47,269.12`);
+    expect(screen.getByTestId('trade-exit').textContent).toBe(`ExitHold to ${localTime(w5.end)} · pays $1 a share if Bitcoin is below $47,269.12, unless a SELL comes first`);
     expect(screen.getByTestId('trade-payout').textContent).toBe('$10 pays$20.00 if it wins');
+  });
+
+  it('SELL: the early exit turns the Exit row into a sell alert with the price and what $10 comes back as', () => {
+    render(<CalloutPanel active={active({ askAtPublish: 0.5 })} events={[{ callId: w5.slug, type: 'EXIT', value: 0.41, ts: w5.start + 120 }]} ask={0.4} />);
+    const exit = screen.getByTestId('trade-exit');
+    expect(exit.getAttribute('role')).toBe('alert');
+    expect(exit.textContent).toContain('SELL UP now');
+    expect(exit.textContent).toContain('about 41¢');
+    expect(screen.getByTestId('trade-payout').textContent).toBe('$10 back$8.20 if you sell at 41¢');
+    expect(backOf10(0.5, 0.41)).toBe('$8.20');
+  });
+
+  it('a lock-in, or another call SELL, is not a sell for this call', () => {
+    render(<CalloutPanel active={active()} events={[{ callId: w5.slug, type: 'LOCK_IN', value: 0.91 }, { callId: 'other', type: 'EXIT', value: 0.3 }]} ask={0.55} />);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByTestId('trade-exit').textContent).toContain('Hold to');
   });
 
   it('without a live ask, the payout uses the price when the call was made', () => {
@@ -117,7 +136,7 @@ describe('CalloutPanel: an active call is big and unmistakable', () => {
     expect(screen.queryByTestId('poly-now')).toBeNull();
   });
 
-  it('never a "sell now / lock in" nudge (holding to the close made more) or a "momentum turned" warning', () => {
+  it('no lock-in nudge and never a "momentum turned" warning (the only early exit is the measured SELL)', () => {
     const { container } = render(<CalloutPanel active={active({ direction: 'DOWN' })} events={[{ callId: w5.slug, type: 'LOCK_IN', value: 0.91 }]} ask={null} />);
     expect(screen.queryByRole('alert')).toBeNull();
     expect(container.textContent).not.toMatch(/lock in|sell now|momentum turned/i);
@@ -390,8 +409,14 @@ describe('ConnectingPanel', () => {
 describe('parsePushBody', () => {
   const sub = { endpoint: 'https://push.example.com/abc', keys: { p256dh: 'BPk', auth: 'xyz' } };
   it('accepts a browser subscription', () => {
-    expect(parsePushBody({ subscription: sub, aPlusOnly: true })).toEqual({ ...sub, aPlusOnly: true });
-    expect(parsePushBody({ subscription: sub })).toEqual({ ...sub, aPlusOnly: false });
+    expect(parsePushBody({ subscription: sub, aPlusOnly: true })).toEqual({ ...sub, aPlusOnly: true, minBurst: 1 });
+    expect(parsePushBody({ subscription: sub })).toEqual({ ...sub, aPlusOnly: false, minBurst: 1 });
+  });
+  it('keeps the burst slider value, clamped to 1x..2.5x', () => {
+    expect(parsePushBody({ subscription: sub, minBurst: 1.75 })!.minBurst).toBe(1.75);
+    expect(parsePushBody({ subscription: sub, minBurst: 9 })!.minBurst).toBe(2.5);
+    expect(parsePushBody({ subscription: sub, minBurst: 0 })!.minBurst).toBe(1);
+    expect(parsePushBody({ subscription: sub, minBurst: 'x' })!.minBurst).toBe(1);
   });
   it('rejects anything else', () => {
     expect(parsePushBody(null)).toBeNull();
@@ -422,5 +447,36 @@ describe('alerts', () => {
 
   it('decodes the base64url VAPID key', () => {
     expect([...vapidKeyBytes('AQID_w')]).toEqual([1, 2, 3, 255]);
+  });
+});
+
+describe('burst slider', () => {
+  it('stored value: snapped to 0.25 steps within 1x..2.5x, default 1x', () => {
+    expect(parseBurst(null)).toBe(1);
+    expect(parseBurst('1.6')).toBe(1.5);
+    expect(parseBurst('7')).toBe(2.5);
+    expect(parseBurst('0.2')).toBe(1);
+    expect(parseBurst('junk')).toBe(1);
+  });
+
+  it('filters 5m burst calls by size; calls without a size (15m) always show', () => {
+    expect(burstShown(1.2, 1)).toBe(true);
+    expect(burstShown(1.2, 1.5)).toBe(false);
+    expect(burstShown(2.5, 2.5)).toBe(true);
+    expect(burstShown(null, 2.5)).toBe(true);
+    expect(burstShown(undefined, 2.5)).toBe(true);
+  });
+
+  it('shows the tested calls a day, win rate and profit for the setting, and reports moves', () => {
+    const moves: number[] = [];
+    render(<BurstSlider value={1} onChange={(v) => moves.push(v)} />);
+    const stats = screen.getByTestId('burst-stats');
+    expect(stats.textContent).toBe('Calls a day~90Won74%Profit per $1+10%');
+    expect(screen.getByTestId('burst-value').textContent).toBe('at least 1×');
+    fireEvent.change(screen.getByRole('slider', { name: /burst size/i }), { target: { value: '2.5' } });
+    expect(moves).toEqual([2.5]);
+    cleanup();
+    render(<BurstSlider value={2.5} onChange={() => {}} />);
+    expect(screen.getByTestId('burst-stats').textContent).toBe('Calls a day~7Won92%Profit per $1+36%');
   });
 });

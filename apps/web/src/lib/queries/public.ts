@@ -199,8 +199,8 @@ export async function listDailyHashes(db: WebDb, limit: number): Promise<DailyHa
  */
 export async function todayPublicResults(db: WebDb, now = new Date(), scope: RecordScope = 'public'): Promise<TodayRow[]> {
   const dayStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
-  const rows = await db.select({ id: callouts.id, grade: callouts.grade, outcome: callouts.outcome, publishedAt: callouts.publishedAt })
+  const rows = await db.select({ id: callouts.id, grade: callouts.grade, outcome: callouts.outcome, publishedAt: callouts.publishedAt, burstZ: callouts.burstZ })
     .from(callouts)
     .where(and(visible(now, scope), gte(callouts.publishedAt, dayStart), isNotNull(callouts.outcome)));
-  return rows.map((r) => ({ id: r.id, grade: r.grade, outcome: r.outcome, publishedSec: Math.floor(r.publishedAt.getTime() / 1000), public: scope === 'public' }));
+  return rows.map((r) => ({ id: r.id, grade: r.grade, outcome: r.outcome, publishedSec: Math.floor(r.publishedAt.getTime() / 1000), public: scope === 'public', burstZ: r.burstZ }));
 }

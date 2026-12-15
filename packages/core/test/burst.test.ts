@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { burstSignal, burstZ } from '../src/burst';
+import { BURST_LEVELS, burstExit, burstLevel, burstSignal, burstWinRate, burstZ } from '../src/burst';
 import type { Bar } from '../src/types';
 
 /** 1s bars from t0 for `n` seconds, close given by f(second index). */
@@ -41,5 +41,45 @@ describe('burstSignal', () => {
   });
   it('is null under minZ', () => {
     expect(burstSignal(quiet, { minZ: 50, sigmaMinutes: 30 })).toBeNull();
+  });
+  it('keeps the normal minute it measured with (for the exit)', () => {
+    const down = bars(last.t + 1, 60, (i) => last.c * Math.exp((-0.005 * (i + 1)) / 60));
+    expect(burstSignal([...quiet, ...down], { minZ: 2, sigmaMinutes: 30 })!.sigma).toBeGreaterThan(0);
+  });
+});
+
+describe('burstExit (SELL)', () => {
+  const sigma = 0.001;
+  const flat = bars(0, 200, () => 100);
+  it('fires when the last minute moved exitZ normal minutes against the call, measured with the call sigma', () => {
+    const drop = bars(200, 60, (i) => 100 * Math.exp(-0.0025 * ((i + 1) / 60)));
+    const b = [...flat, ...drop];
+    expect(burstExit(b, { direction: 'UP', z: 3, sigma }, 2, 259)).toBe(true);
+    expect(burstExit(b, { direction: 'DOWN', z: -3, sigma }, 2, 259)).toBe(false);
+    expect(burstExit(b, { direction: 'UP', z: 3, sigma }, 3, 259)).toBe(false);
+  });
+  it('is null without the call sigma or the bars', () => {
+    expect(burstExit(flat, { direction: 'UP', z: 3 }, 2, 150)).toBeNull();
+    expect(burstExit([], { direction: 'UP', z: 3, sigma }, 2, 150)).toBeNull();
+  });
+});
+
+describe('burst slider levels', () => {
+  it('bigger bursts: fewer calls a day, higher win rate (the tested table)', () => {
+    for (let i = 1; i < BURST_LEVELS.length; i++) {
+      expect(BURST_LEVELS[i]!.z).toBeGreaterThan(BURST_LEVELS[i - 1]!.z);
+      expect(BURST_LEVELS[i]!.callsPerDay).toBeLessThan(BURST_LEVELS[i - 1]!.callsPerDay);
+    }
+    expect(BURST_LEVELS[0]).toMatchObject({ z: 1, winRate: 0.741 });
+    expect(BURST_LEVELS.at(-1)).toMatchObject({ z: 2.5, winRate: 0.918, callsPerDay: 7 });
+  });
+
+  it('a value takes the highest step at or below it; below 1x is the 1x step', () => {
+    expect(burstLevel(1.6).z).toBe(1.5);
+    expect(burstLevel(2.5).z).toBe(2.5);
+    expect(burstLevel(4).z).toBe(2.5);
+    expect(burstLevel(0.5).z).toBe(1);
+    expect(burstWinRate(2.4)).toBe(0.868);
+    expect(burstWinRate(1.04)).toBe(0.741);
   });
 });

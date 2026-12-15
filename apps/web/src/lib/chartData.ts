@@ -2,7 +2,7 @@ import type { Direction, MarketKind } from '@dexup/core';
 import type { OHLCV } from './bars';
 import { localTime } from './callCopy';
 import { cents } from './format';
-import type { CallState, Outcome } from './live';
+import type { CallState, LiveEvent, Outcome } from './live';
 import { isShownGrade } from './stats';
 import type { ResultSummary } from '../../../engine/src/bus.ts';
 
@@ -75,6 +75,8 @@ export interface ChartTrade {
   /** What a share cost: the 10 s fill when known, else the ask when the call was made. */
   entry: number;
   outcome: Outcome | null;
+  /** Sold early (the EXIT): when (unix s) and the bid then (0 = unknown). Null: held to the close. */
+  exit: { ts: number; value: number } | null;
 }
 
 /** "BUY UP 62¢". */
@@ -82,36 +84,58 @@ export function buyLabel(t: Pick<ChartTrade, 'direction' | 'entry'>): string {
   return `BUY ${t.direction} ${cents(t.entry)}`;
 }
 
-/** Profit on a winning share bought at `entry`, in percent: 62¢ gives 61 (pays $1). */
-export function winPct(entry: number): number {
-  return Math.round((1 / entry - 1) * 100);
+/**
+ * The exit: "SELL 41¢" when sold early; otherwise held to the close: "SELL 12:25 AM" while open,
+ * then "SELL · WON", "SELL · LOST" or "SELL · VOID".
+ */
+export function sellLabel(t: Pick<ChartTrade, 'endSec' | 'outcome' | 'exit'>, timeZone?: string): string {
+  if (t.exit) return t.exit.value > 0 ? `SELL ${cents(t.exit.value)}` : 'SELL';
+  if (t.outcome === 'WIN') return 'SELL · WON';
+  if (t.outcome === 'LOSS') return 'SELL · LOST';
+  if (t.outcome === 'VOID') return 'SELL · VOID';
+  return `SELL ${localTime(t.endSec, timeZone)}`;
 }
 
-/** A settled call in one tag: "UP 76¢ · WON +32%", "DOWN 52¢ · LOST", "UP 60¢ · VOID". */
-export function settledLabel(t: Pick<ChartTrade, 'direction' | 'entry' | 'outcome'>): string {
-  const r = t.outcome === 'WIN' ? `WON +${winPct(t.entry)}%` : t.outcome === 'LOSS' ? 'LOST' : 'VOID';
-  return `${t.direction} ${cents(t.entry)} · ${r}`;
+/** The chart's BUY label: the call's side only ("BUY UP"), like a trading chart's signal. */
+export function buyTagText(t: Pick<ChartTrade, 'direction'>): string {
+  return `BUY ${t.direction}`;
 }
 
-/** "CLOSE 12:25 AM" while open, then "WON +61%", "LOST" or "VOID". */
-export function closeLabel(t: Pick<ChartTrade, 'endSec' | 'entry' | 'outcome'>, timeZone?: string): string {
-  if (t.outcome === 'WIN') return `WON +${winPct(t.entry)}%`;
-  if (t.outcome === 'LOSS') return 'LOST';
-  if (t.outcome === 'VOID') return 'VOID';
-  return `CLOSE ${localTime(t.endSec, timeZone)}`;
+/** The chart's SELL label. */
+export const SELL_TAG = 'SELL';
+
+/**
+ * The candle the trade's SELL goes on: the early exit's candle; else, once the window has closed
+ * (a candle at or past its end exists, or the result is in), the window's last candle. Polymarket
+ * can take a few minutes to post the result, and the SELL should not wait for it. Null while the
+ * call is still running.
+ */
+export function sellCandle(
+  t: Pick<ChartTrade, 'endSec' | 'outcome' | 'exit'>, intervalSec: number, lastBarT: number | null,
+): number | null {
+  if (t.exit) return Math.floor(t.exit.ts / intervalSec) * intervalSec;
+  const closed = t.outcome !== null || (lastBarT !== null && lastBarT + intervalSec > t.endSec);
+  return closed ? exitCandle(t.endSec, intervalSec) : null;
+}
+
+/** Start time of the window's last candle: where a settled trade's exit is drawn. */
+export function exitCandle(endSec: number, intervalSec: number): number {
+  return Math.floor((endSec - 1) / intervalSec) * intervalSec;
 }
 
 /**
  * This market's shown (A+) calls as trades, oldest first. Calls the socket sent win over result
  * rows for the same id; an outcome from either is shown.
  */
-export function buildTrades(calls: readonly CallState[], results: readonly ResultSummary[], kind: MarketKind): ChartTrade[] {
+export function buildTrades(
+  calls: readonly CallState[], results: readonly ResultSummary[], kind: MarketKind, events: readonly LiveEvent[] = [],
+): ChartTrade[] {
   const byId = new Map<string, ChartTrade>();
   for (const r of results) {
     if (r.kind !== kind || !isShownGrade(r.grade)) continue;
     byId.set(r.id, {
       id: r.id, direction: r.direction, entrySec: r.publishedSec, endSec: r.windowEnd, priceToBeat: r.priceToBeat,
-      entry: r.entryFill ?? r.askAtPublish, outcome: r.outcome,
+      entry: r.entryFill ?? r.askAtPublish, outcome: r.outcome, exit: r.exit ?? null,
     });
   }
   for (const c of calls) {
@@ -120,8 +144,12 @@ export function buildTrades(calls: readonly CallState[], results: readonly Resul
     const prev = byId.get(k.id);
     byId.set(k.id, {
       id: k.id, direction: k.direction, entrySec: k.publishedSec, endSec: k.window.end, priceToBeat: k.priceToBeat,
-      entry: prev?.entry ?? k.askAtPublish, outcome: c.outcome ?? prev?.outcome ?? null,
+      entry: prev?.entry ?? k.askAtPublish, outcome: c.outcome ?? prev?.outcome ?? null, exit: prev?.exit ?? null,
     });
+  }
+  for (const e of events) {
+    const t = byId.get(e.callId);
+    if (t && e.type === 'EXIT' && !t.exit && e.ts !== undefined) byId.set(t.id, { ...t, exit: { ts: e.ts, value: e.value } });
   }
   return [...byId.values()].sort((a, b) => a.entrySec - b.entrySec || a.id.localeCompare(b.id));
 }

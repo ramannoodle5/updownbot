@@ -61,6 +61,26 @@ describe('push', () => {
     expect(eventPayload(call(), 'LOCK_IN', 0.912).url).toBe('/app?m=5m');
   });
 
+  it('EXIT: a SELL alert with the bid (none when it is unknown)', () => {
+    expect(eventPayload(call(), 'EXIT', 0.41)).toEqual({
+      title: 'SELL BTC 5m UP now at about 41¢', body: 'Bitcoin turned hard against the call: get out early.', url: '/app?m=5m',
+    });
+    expect(eventPayload(call(), 'EXIT', 0).title).toBe('SELL BTC 5m UP now');
+  });
+
+  it('the burst slider: a 5m burst call is pushed only to subscriptions whose minimum it meets', async () => {
+    const s = setup([{ ...target('low', 'pro'), minBurst: 1 }, { ...target('high', 'pro'), minBurst: 2.5 }, target('old', 'pro')]);
+    await s.push.sendCalloutPush(call({ burstZ: 1.6 }));
+    expect(s.to()).toEqual(['low', 'old']);
+    const big = setup([{ ...target('high', 'pro'), minBurst: 2.5 }]);
+    await big.push.sendCalloutPush(call({ burstZ: 2.5 }));
+    expect(big.to()).toEqual(['high']);
+    // A call without a burst size (15m, model calls) ignores the slider.
+    const model = setup([{ ...target('high', 'pro'), minBurst: 2.5 }]);
+    await model.push.sendCalloutPush(call({ burstZ: null }));
+    expect(model.to()).toEqual(['high']);
+  });
+
   it('pro-only recipients', async () => {
     const s = setup([target('pro1', 'pro'), target('free1', 'free'), target('admin', 'free'), target('pro2', 'pro')]);
     await s.push.sendCalloutPush(call());

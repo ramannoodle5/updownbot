@@ -15,6 +15,8 @@ export interface PushSubscriptionKeys {
 
 export interface PushTarget extends PushSubscriptionKeys {
   aPlusOnly: boolean;
+  /** The user's burst slider: 5m burst calls smaller than this are not pushed (absent: all). */
+  minBurst?: number;
   userId: string;
   /** Effective plan now (lapsed pro counts as free). */
   plan: Plan;
@@ -52,6 +54,11 @@ const mss = (sec: number): string => {
   const s = Math.max(0, Math.floor(sec));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 };
+/** A call passes a burst slider when it has no burst size (a model call) or is at least that big. */
+export function burstShown(call: Pick<PublishedCall, 'burstZ'>, minBurst: number | undefined): boolean {
+  return call.burstZ == null || minBurst === undefined || call.burstZ + 1e-9 >= minBurst;
+}
+
 const label = (call: PublishedCall): string => `BTC ${call.window.kind}`;
 const appUrl = (call: PublishedCall): string => `/app?m=${call.window.kind}`;
 
@@ -65,7 +72,11 @@ export function calloutPayload(call: PublishedCall, nowSec: number): PushPayload
   };
 }
 
-export function eventPayload(call: PublishedCall, _type: 'LOCK_IN', value: number): PushPayload {
+export function eventPayload(call: PublishedCall, type: 'LOCK_IN' | 'EXIT', value: number): PushPayload {
+  if (type === 'EXIT') {
+    const at = value > 0 ? ` at about ${cents(value)}` : '';
+    return { title: `SELL ${label(call)} ${call.direction} now${at}`, body: 'Bitcoin turned hard against the call: get out early.', url: appUrl(call) };
+  }
   return { title: `⚡ ${label(call)} ${call.direction} is at ${cents(value)}. On track: hold for $1 at the close`, body: '', url: appUrl(call) };
 }
 
@@ -111,7 +122,7 @@ export class Push {
     if (this.calls.size > KEEP_CALLS) this.calls.delete(this.calls.keys().next().value!);
   }
 
-  async sendEventPush(callId: string, type: 'LOCK_IN', value: number): Promise<void> {
+  async sendEventPush(callId: string, type: 'LOCK_IN' | 'EXIT', value: number): Promise<void> {
     const call = this.calls.get(callId);
     if (!call) {
       this.log(`${type} for unknown call ${callId}: not pushed`);
@@ -131,6 +142,7 @@ export class Push {
     const recipients = targets.filter((t) => {
       const admin = this.deps.adminIds.has(t.userId);
       if (!admin && !(this.deps.publicMode && t.plan === 'pro')) return false;
+      if (!burstShown(call, t.minBurst)) return false;
       return !t.aPlusOnly || call.grade === 'A+';
     });
     const text = JSON.stringify(payload);

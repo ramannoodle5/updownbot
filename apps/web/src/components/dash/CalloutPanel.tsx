@@ -1,4 +1,4 @@
-import { INDICATORS, type Direction } from '@dexup/core';
+import { INDICATORS, config, type Direction } from '@dexup/core';
 import { callHeadline, callSentence, localTime, sideWords, usdPrice } from '../../lib/callCopy';
 import { cn } from '../../lib/cn';
 import { centsFloor, priceOk } from '../../lib/dash';
@@ -26,7 +26,18 @@ export function payoutOf10(price: number): string {
  * paying), EXIT (hold to the close: on 109 burst calls, every early exit we tested made less), and
  * what $10 pays if it wins.
  */
-function TradeBox({ c, ask }: { c: CallState['call']; ask: number | null }) {
+/** The market's early-exit rule sells on a hard turn (5m burst calls); otherwise the call holds. */
+function sellsEarly(kind: CallState['call']['window']['kind']): boolean {
+  const r = config.callRules[kind];
+  return r !== 'grades' && r.type === 'burst' && r.exitZ !== null;
+}
+
+/** "$6.61": what $10 of shares bought at `entry` fetch when sold at `bid`. */
+export function backOf10(entry: number, bid: number): string {
+  return `$${((10 / entry) * bid).toFixed(2)}`;
+}
+
+function TradeBox({ c, ask, sold }: { c: CallState['call']; ask: number | null; sold: LiveEvent | null }) {
   const t = TONE[c.direction];
   const price = ask ?? c.askAtPublish;
   const ok = ask === null || priceOk(ask, c.maxPrice);
@@ -47,19 +58,38 @@ function TradeBox({ c, ask }: { c: CallState['call']; ask: number | null }) {
           <span className="text-xs text-muted">{ok ? `worth it up to ${centsFloor(c.maxPrice)}` : `too high now · worth it up to ${centsFloor(c.maxPrice)}`}</span>
         </p>
       </div>
-      <div className={row} data-testid="trade-exit">
-        <span className={label}>Exit</span>
-        <p className="text-sm leading-snug text-text">
-          <span className="font-bold">Hold to {localTime(c.window.end)}</span>
-          <span className="text-muted"> · pays $1 a share if Bitcoin is {sideWords(c.direction).toLowerCase()} {usdPrice(c.priceToBeat)}</span>
-        </p>
-      </div>
+      {sold ? (
+        <div className={row} data-testid="trade-exit" role="alert">
+          <span className={cn(label, 'text-down')}>Exit</span>
+          <p className="leading-snug">
+            <span className="rounded bg-down px-2 py-0.5 text-lg font-extrabold text-white">SELL {c.direction} now</span>
+            {sold.value > 0 ? <span className="ml-2 text-lg font-bold tabular-nums text-text">about {cents(sold.value)}</span> : null}
+            <span className="mt-1 block text-sm text-muted">Bitcoin turned hard against the call: get out early.</span>
+          </p>
+        </div>
+      ) : (
+        <div className={row} data-testid="trade-exit">
+          <span className={label}>Exit</span>
+          <p className="text-sm leading-snug text-text">
+            <span className="font-bold">Hold to {localTime(c.window.end)}</span>
+            <span className="text-muted"> · pays $1 a share if Bitcoin is {sideWords(c.direction).toLowerCase()} {usdPrice(c.priceToBeat)}</span>
+            {sellsEarly(c.window.kind) ? <span className="text-muted">, unless a SELL comes first</span> : null}
+          </p>
+        </div>
+      )}
       <div className={row} data-testid="trade-payout">
-        <span className={label}>$10 pays</span>
-        <p className="tabular-nums">
-          <span className="text-lg font-extrabold text-accent-bright">{payoutOf10(price)}</span>
-          <span className="text-sm text-muted"> if it wins</span>
-        </p>
+        <span className={label}>$10 {sold ? 'back' : 'pays'}</span>
+        {sold && sold.value > 0 ? (
+          <p className="tabular-nums">
+            <span className="text-lg font-extrabold text-text">{backOf10(c.askAtPublish, sold.value)}</span>
+            <span className="text-sm text-muted"> if you sell at {cents(sold.value)}</span>
+          </p>
+        ) : (
+          <p className="tabular-nums">
+            <span className="text-lg font-extrabold text-accent-bright">{payoutOf10(price)}</span>
+            <span className="text-sm text-muted"> if it wins</span>
+          </p>
+        )}
       </div>
     </div>
   );
@@ -88,10 +118,12 @@ function CallHeadline({ c, size = 'lg' }: { c: CallState['call']; size?: 'lg' | 
 /**
  * The active call (spec §6.1), big and unmistakable: "CALL: DOWN" with the arrow and the call in one
  * plain sentence, the grade and win chance, the trade (entry, exit, what $10 pays), agreement, three
- * reasons, and a link to the exact market. No "sell now" nudge: holding to the close made more.
+ * reasons, and a link to the exact market. The one early exit is the measured SELL (5m: a hard turn
+ * against the call); otherwise the call holds to the close.
  */
-export function CalloutPanel({ active, ask }: { active: CallState; events?: LiveEvent[]; ask: number | null }) {
+export function CalloutPanel({ active, events = [], ask }: { active: CallState; events?: LiveEvent[]; ask: number | null }) {
   const c = active.call;
+  const sold = events.find((e) => e.callId === c.id && e.type === 'EXIT') ?? null;
   return (
     <Card glow id="live-call" className="relative scroll-mt-4 p-3 pb-5 sm:p-4 sm:pb-6" data-testid="callout-panel" data-dir={c.direction}>
       <div className="flex items-center justify-between gap-3 px-2 pt-1 text-xs">
@@ -109,7 +141,7 @@ export function CalloutPanel({ active, ask }: { active: CallState; events?: Live
           <GradeBadge grade={c.grade as ShownGrade} size="lg" />
           <p className="tabular-nums text-lg font-semibold text-text">{`win chance ${Math.round(c.p * 100)}%`}</p>
         </div>
-        <TradeBox c={c} ask={ask} />
+        <TradeBox c={c} ask={ask} sold={sold} />
         <AgreementMeter agree={c.agree} total={INDICATORS.length} className="mt-5" />
         <ul className="mt-4 space-y-1.5 text-sm text-text/90">
           {c.reasons.slice(0, 3).map((r) => (

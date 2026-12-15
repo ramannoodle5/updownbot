@@ -14,7 +14,7 @@ async function registration(): Promise<ServiceWorkerRegistration> {
 }
 
 /** Asks permission, subscribes and stores the subscription; throws with a user-facing message. */
-export async function enablePush(aPlusOnly: boolean): Promise<void> {
+export async function enablePush(aPlusOnly: boolean, minBurst = 1): Promise<void> {
   const key = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
   if (!key) throw new Error('Push notifications are not set up on this server.');
   if ((await Notification.requestPermission()) !== 'granted') throw new Error('Notifications are blocked in this browser.');
@@ -24,7 +24,7 @@ export async function enablePush(aPlusOnly: boolean): Promise<void> {
   const res = await fetch('/api/push/subscribe', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ subscription: sub.toJSON(), aPlusOnly }),
+    body: JSON.stringify({ subscription: sub.toJSON(), aPlusOnly, minBurst }),
   });
   if (!res.ok) throw new Error(res.status === 401 || res.status === 403 ? 'Push alerts are for signed-in Pro members.' : 'Could not turn on push alerts.');
 }

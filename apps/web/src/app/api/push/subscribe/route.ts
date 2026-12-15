@@ -7,7 +7,7 @@ import { parsePushBody } from '../../../../lib/pushSub';
 
 const noStore = { 'cache-control': 'no-store' };
 
-/** Body: `{ subscription: PushSubscriptionJSON, aPlusOnly: boolean }`. Signed-in Pro (or admin) only, same origin. */
+/** Body: `{ subscription: PushSubscriptionJSON, aPlusOnly: boolean, minBurst?: number }`. Signed-in Pro (or admin) only, same origin. */
 export async function POST(request: Request): Promise<Response> {
   if (!sameOrigin(request)) return forbiddenOrigin();
   const viewer = await getSessionPlan();
@@ -18,10 +18,10 @@ export async function POST(request: Request): Promise<Response> {
   const db = getDb();
   if (!db) return Response.json({ error: 'database not configured' }, { status: 503, headers: noStore });
   await db.insert(pushSubscriptions)
-    .values({ userId: viewer.userId, endpoint: sub.endpoint, keys: sub.keys, aPlusOnly: sub.aPlusOnly })
+    .values({ userId: viewer.userId, endpoint: sub.endpoint, keys: sub.keys, aPlusOnly: sub.aPlusOnly, minBurst: sub.minBurst })
     .onConflictDoUpdate({
       target: pushSubscriptions.endpoint,
-      set: { userId: viewer.userId, keys: sub.keys, aPlusOnly: sub.aPlusOnly },
+      set: { userId: viewer.userId, keys: sub.keys, aPlusOnly: sub.aPlusOnly, minBurst: sub.minBurst },
     });
   return Response.json({ ok: true }, { headers: noStore });
 }

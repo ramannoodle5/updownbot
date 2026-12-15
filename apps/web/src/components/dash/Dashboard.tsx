@@ -13,6 +13,9 @@ import { useChartHistory, useChartInterval } from '../../lib/useChartHistory';
 import { Card } from '../ui/Card';
 import { Countdown } from '../ui/Countdown';
 import { AlertSettings } from './AlertSettings';
+import { BurstSlider } from './BurstSlider';
+import { BURST_KEY, burstShown, parseBurst } from '../../lib/burst';
+import { enablePush, pushSupported } from '../../lib/pushClient';
 import { CallStrip, CalloutPanel } from './CalloutPanel';
 import { IndicatorDrawer } from './IndicatorDrawer';
 import { MarketTabs } from './MarketTabs';
@@ -70,6 +73,33 @@ function usePrefs(): [AlertPrefs, (p: AlertPrefs) => void] {
   return [prefs, update];
 }
 
+function useBurst(): [number, (v: number) => void] {
+  const value = useStored(BURST_KEY, parseBurst);
+  const update = useCallback((v: number) => writeStored(BURST_KEY, String(v)), []);
+  return [value, update];
+}
+
+/**
+ * Push alerts follow the burst slider: when push is on and the slider settles on a new value,
+ * the subscription is stored again with it (the engine filters pushes by it).
+ */
+function usePushBurst(prefs: AlertPrefs, minBurst: number): void {
+  const sent = useRef<number | null>(null);
+  useEffect(() => {
+    if (!prefs.push || !pushSupported()) return;
+    if (sent.current === null) {
+      sent.current = minBurst; // the value it was turned on with (or last stored) stands until it changes
+      return;
+    }
+    if (sent.current === minBurst) return;
+    const id = setTimeout(() => {
+      sent.current = minBurst;
+      void enablePush(prefs.aPlusOnly, minBurst).catch(() => {});
+    }, 800);
+    return () => clearTimeout(id);
+  }, [prefs.push, prefs.aPlusOnly, minBurst]);
+}
+
 /** Wall clock (ms), ticking every second, for staleness checks that must update without new messages. */
 function useNowMs(): number {
   const [now, setNow] = useState(0);
@@ -99,7 +129,9 @@ function useCalloutSound(live: LiveHook, prefs: AlertPrefs): void {
 export function Dashboard({ initialKind, liveUrl, isAdmin, paper, local, today }: DashboardProps) {
   const [kind, setKind] = useState<MarketKind>(initialKind);
   const [interval, setInterval_] = useChartInterval();
-  const live = useLive(kind, liveUrl);
+  // The 5m burst slider: smaller 5m burst calls are left out of everything below (and alerts).
+  const [minBurst, setMinBurst] = useBurst();
+  const live = useLive(kind, liveUrl, minBurst);
   const history = useChartHistory(interval, live.bars1s[0]?.t ?? null);
   const bars = useMemo(
     () => chartBars(interval, { bars1s: live.bars1s, bars15s: live.bars15s, bars1m: live.bars1m }, history),
@@ -107,12 +139,16 @@ export function Dashboard({ initialKind, liveUrl, isAdmin, paper, local, today }
   );
   const [prefs, setPrefs] = usePrefs();
   useCalloutSound(live, prefs);
+  usePushBurst(prefs, minBurst);
   const nowMs = useNowMs();
 
   // Paid only: the gateway only admits Pro and admins, and refuses anyone else (plan 'none' + 4402).
   const refused = live.plan === 'none' || live.status === 'refused';
   const entitled = !refused && (live.plan === 'pro' || isAdmin);
-  const todayRows = useMemo(() => mergeTodayRows(today, live.results), [today, live.results]);
+  const todayRows = useMemo(
+    () => mergeTodayRows(today, live.results).filter((r) => burstShown(r.burstZ, minBurst)),
+    [today, live.results, minBurst],
+  );
   // This market's call while its window is open; once it closes the panel shows the live lean again.
   const slot = entitled ? callSlot(live.calls, kind, live.window, nowMs) : null;
   const active = slot?.state === 'active' ? slot.call : null;
@@ -168,6 +204,7 @@ export function Dashboard({ initialKind, liveUrl, isAdmin, paper, local, today }
                 priceToBeatEst={live.priceToBeatEst}
                 calls={live.calls}
                 results={live.results}
+                events={live.events}
               />
               {live.status !== 'live' || refused ? (
                 <div className="pointer-events-none absolute inset-0 grid place-items-center">
@@ -179,6 +216,7 @@ export function Dashboard({ initialKind, liveUrl, isAdmin, paper, local, today }
                 </div>
               ) : null}
             </div>
+            {kind === '5m' ? <BurstSlider value={minBurst} onChange={setMinBurst} /> : null}
           </Card>
         </div>
 
@@ -200,7 +238,7 @@ export function Dashboard({ initialKind, liveUrl, isAdmin, paper, local, today }
           </Card>
           {entitled ? (
             <Card className="p-5">
-              <AlertSettings prefs={prefs} onChange={setPrefs} />
+              <AlertSettings prefs={prefs} onChange={setPrefs} minBurst={minBurst} />
             </Card>
           ) : null}
         </div>

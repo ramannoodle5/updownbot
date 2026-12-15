@@ -34,6 +34,7 @@ export function callRow(over: Partial<CallRow> = {}): CallRow {
     resolvedAt: new Date(publishedAt.getTime() + 600_000),
     pnlUsd: 81.82,
     public: true,
+    burstZ: null,
     ...over,
   };
 }

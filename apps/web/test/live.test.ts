@@ -2,7 +2,7 @@ import { resample, type Bar, type MarketWindow, type PublishedCall } from '@dexu
 import { describe, expect, it } from 'vitest';
 import type { ResultSummary, ServerMessage } from '../../engine/src/bus.ts';
 import { outcomeWord } from '../src/lib/callCopy';
-import { buildTrades, buyLabel, CHART_COLORS, chartPalette, closeLabel, logicalForTime, settledLabel, toCandles, toVolume, tradesInRange, winPct, withAlpha } from '../src/lib/chartData';
+import { buildTrades, buyLabel, CHART_COLORS, chartPalette, exitCandle, logicalForTime, sellCandle, sellLabel, toCandles, toVolume, tradesInRange, withAlpha } from '../src/lib/chartData';
 import { DEFAULT_LIVE_URL, liveUrl } from '../src/lib/liveUrl';
 import { backoffMs, initialLive, reduceLive, selectLive, type LiveState } from '../src/lib/live';
 
@@ -93,7 +93,7 @@ describe('reduceLive', () => {
       { t: 'event', callId: w.slug, type: 'LOCK_IN', value: 0.91 });
     const s = reduceLive(s0, snapshot({ calls: [{ call: call(w), public: true, events: [] }], results: [summary(w, 'LOSS')] }));
     expect(s.calls[0]?.outcome).toBe('LOSS');
-    expect(s.events).toEqual([{ callId: w.slug, type: 'LOCK_IN', value: 0.91 }]);
+    expect(s.events).toMatchObject([{ callId: w.slug, type: 'LOCK_IN', value: 0.91 }]);
   });
 
   it('bar appends and updates the last 1m candle', () => {
@@ -207,7 +207,7 @@ describe('reduceLive', () => {
     const s = reduceLive(initialLive, snapshot({
       calls: [{ call: call(w), public: true, events: [{ type: 'LOCK_IN', value: 0.92, ts: T0 + 90 }] }],
     }));
-    expect(selectLive(s, '5m').events).toEqual([{ callId: w.slug, type: 'LOCK_IN', value: 0.92 }]);
+    expect(selectLive(s, '5m').events).toEqual([{ callId: w.slug, type: 'LOCK_IN', value: 0.92, ts: T0 + 90 }]);
     // A live repeat of the same event is not doubled.
     expect(reduceLive(s, { t: 'event', callId: w.slug, type: 'LOCK_IN', value: 0.93 }).events).toHaveLength(1);
   });
@@ -247,7 +247,7 @@ describe('reduceLive', () => {
     const s = apply(initialLive, snapshot(), { t: 'callout', call: call(w5), public: true },
       { t: 'event', callId: w5.slug, type: 'LOCK_IN', value: 0.91 },
       { t: 'event', callId: w5.slug, type: 'LOCK_IN', value: 0.93 });
-    expect(selectLive(s, '5m').events).toEqual([{ callId: w5.slug, type: 'LOCK_IN', value: 0.91 }]);
+    expect(selectLive(s, '5m').events).toMatchObject([{ callId: w5.slug, type: 'LOCK_IN', value: 0.91 }]);
   });
 
   it('plan, health and scan', () => {
@@ -290,16 +290,24 @@ describe('chart data', () => {
     expect(outcomeWord('VOID')).toBe('Void (paid 50¢ a share)');
   });
 
-  it('trade labels: BUY with the price paid, CLOSE time while open, then the result in words', () => {
+  it('trade labels: BUY with the price paid, SELL time while open, then SELL with the result, or the early SELL price', () => {
     expect(buyLabel({ direction: 'UP', entry: 0.62 })).toBe('BUY UP 62¢');
-    expect(winPct(0.62)).toBe(61);
-    const t = { endSec: Date.UTC(2026, 11, 15, 5, 25) / 1000, entry: 0.62 };
-    expect(closeLabel({ ...t, outcome: null }, 'UTC')).toBe('CLOSE 5:25 AM');
-    expect(closeLabel({ ...t, outcome: 'WIN' })).toBe('WON +61%');
-    expect(closeLabel({ ...t, outcome: 'LOSS' })).toBe('LOST');
-    expect(settledLabel({ direction: 'DOWN', entry: 0.52, outcome: 'WIN' })).toBe('DOWN 52¢ · WON +92%');
-    expect(settledLabel({ direction: 'UP', entry: 0.82, outcome: 'LOSS' })).toBe('UP 82¢ · LOST');
-    expect(settledLabel({ direction: 'UP', entry: 0.6, outcome: 'VOID' })).toBe('UP 60¢ · VOID');
+    const t = { endSec: Date.UTC(2026, 11, 15, 5, 25) / 1000, entry: 0.62, exit: null };
+    expect(sellLabel({ ...t, outcome: null }, 'UTC')).toBe('SELL 5:25 AM');
+    expect(sellLabel({ ...t, outcome: 'WIN' })).toBe('SELL · WON');
+    expect(sellLabel({ ...t, outcome: 'LOSS' })).toBe('SELL · LOST');
+    expect(sellLabel({ ...t, outcome: 'VOID' })).toBe('SELL · VOID');
+    // No percent anywhere on the chart.
+    expect(sellLabel({ ...t, outcome: 'WIN' })).not.toMatch(/%/);
+    // Sold early: the price it sold at, whatever the result.
+    expect(sellLabel({ ...t, outcome: 'WIN', exit: { ts: 1, value: 0.41 } })).toBe('SELL 41¢');
+    expect(sellLabel({ ...t, outcome: null, exit: { ts: 1, value: 0 } })).toBe('SELL');
+  });
+
+  it('a settled trade exits on the window\'s last candle', () => {
+    expect(exitCandle(1_800, 60)).toBe(1_740);
+    expect(exitCandle(1_800, 1)).toBe(1_799);
+    expect(exitCandle(1_800, 3_600)).toBe(0);
   });
 
   it('builds one trade per A+ call of this market: entry = 10 s fill, else the ask; the live call wins over its row', () => {
@@ -318,16 +326,28 @@ describe('chart data', () => {
       '5m',
     );
     expect(trades).toEqual([
-      { id: old.slug, direction: 'DOWN', entrySec: old.start + 30, endSec: old.end, priceToBeat: 99_000, entry: 0.7, outcome: 'LOSS' },
-      { id: w5.slug, direction: 'UP', entrySec: T0 + 31, endSec: w5.end, priceToBeat: 100_000, entry: 0.51, outcome: 'WIN' },
+      { id: old.slug, direction: 'DOWN', entrySec: old.start + 30, endSec: old.end, priceToBeat: 99_000, entry: 0.7, outcome: 'LOSS', exit: null },
+      { id: w5.slug, direction: 'UP', entrySec: T0 + 31, endSec: w5.end, priceToBeat: 100_000, entry: 0.51, outcome: 'WIN', exit: null },
     ]);
     const fresh = buildTrades([{ call: call(w5), public: true, outcome: null }], [], '5m');
-    expect(fresh[0]).toMatchObject({ entry: 0.55, outcome: null });
+    expect(fresh[0]).toMatchObject({ entry: 0.55, outcome: null, exit: null });
+  });
+
+  it('an early SELL comes from the stored result, or from the live EXIT event (a lock-in is not an exit)', () => {
+    const w5 = win('5m', T0);
+    const old = win('5m', T0 - 300);
+    const trades = buildTrades(
+      [{ call: call(w5), public: true, outcome: null }],
+      [{ ...summary(old, 'LOSS', { grade: 'A+' }), exit: { ts: old.start + 120, value: 0.38 } }],
+      '5m',
+      [{ callId: w5.slug, type: 'LOCK_IN', value: 0.9, ts: T0 + 100 }, { callId: w5.slug, type: 'EXIT', value: 0.41, ts: T0 + 120 }],
+    );
+    expect(trades.map((t) => t.exit)).toEqual([{ ts: old.start + 120, value: 0.38 }, { ts: T0 + 120, value: 0.41 }]);
   });
 
   it('trades outside the loaded candles are dropped', () => {
     const bars = [bar(T0), bar(T0 + 60), bar(T0 + 120)];
-    const tr = (entrySec: number) => ({ id: String(entrySec), direction: 'UP' as const, entrySec, endSec: entrySec + 300, priceToBeat: 1, entry: 0.5, outcome: null });
+    const tr = (entrySec: number) => ({ id: String(entrySec), direction: 'UP' as const, entrySec, endSec: entrySec + 300, priceToBeat: 1, entry: 0.5, outcome: null, exit: null });
     const kept = tradesInRange([tr(T0 - 60), tr(T0), tr(T0 + 120), tr(T0 + 179), tr(T0 + 180)], bars, 60);
     expect(kept.map((m) => m.entrySec)).toEqual([T0, T0 + 120, T0 + 179]);
     expect(tradesInRange([tr(T0)], [], 60)).toEqual([]);
@@ -358,5 +378,43 @@ describe('theme and config', () => {
     expect(DEFAULT_LIVE_URL).toBe('ws://localhost:8080/live');
     expect(liveUrl({ NEXT_PUBLIC_LIVE_URL: 'wss://live.dexup.example/live' })).toBe('wss://live.dexup.example/live');
     expect(liveUrl({ NEXT_PUBLIC_LIVE_URL: 'javascript:alert(1)' })).toBe(DEFAULT_LIVE_URL);
+  });
+});
+
+describe('burst slider in the live view', () => {
+  it('5m burst calls and results below the slider are left out; 15m and sizeless calls stay', () => {
+    const w5 = win('5m', T0), w15 = win('15m', T0), old = win('5m', T0 - 300), older = win('5m', T0 - 600);
+    const s = reduceLive(initialLive, snapshot({
+      calls: [
+        { call: call(w5, { burstZ: 1.3 }), public: true, events: [] },
+        { call: call(w15), public: true, events: [] },
+      ],
+      results: [summary(old, 'WIN', { burstZ: 2.6 }), summary(older, 'LOSS', { burstZ: 1.1 })],
+    }));
+    const all = selectLive(s, '5m', 1);
+    expect(all.activeCall?.call.id).toBe(w5.slug);
+    expect(all.results.map((r) => r.id)).toEqual([old.slug, older.slug]);
+    const strict = selectLive(s, '5m', 2.5);
+    expect(strict.activeCall).toBeNull();
+    expect(strict.callByKind).toEqual({ '15m': 'UP' });
+    expect(strict.calls.map((c) => c.call.id)).toEqual([w15.slug]);
+    expect(strict.results.map((r) => r.id)).toEqual([old.slug]);
+    expect(selectLive(s, '15m', 2.5).activeCall?.call.id).toBe(w15.slug);
+  });
+});
+
+describe('sellCandle: where the SELL goes', () => {
+  const end = T0 + 300;
+  const t = { endSec: end, outcome: null, exit: null } as const;
+  it('none while the window is still open', () => {
+    expect(sellCandle(t, 60, end - 60)).toBeNull();
+  });
+  it('at the last candle of the window as soon as it closes, before Polymarket posts the result', () => {
+    expect(sellCandle(t, 60, end)).toBe(end - 60);
+    expect(sellCandle(t, 1, end)).toBe(end - 1);
+    expect(sellCandle({ ...t, outcome: 'LOSS' }, 60, null)).toBe(end - 60);
+  });
+  it('an early sell: its own candle', () => {
+    expect(sellCandle({ ...t, exit: { ts: T0 + 130, value: 0.4 } }, 60, end - 120)).toBe(T0 + 120);
   });
 });

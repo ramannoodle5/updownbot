@@ -70,11 +70,16 @@ const config = {
    * What makes a call, per market. Only these calls are published, all graded A+ (the grade tables
    * above still grade the model's live read for scans and the admin log). Chosen 2026-12-15 on
    * Polymarket's real results with the bot's measured fill cost (+9.4¢ over the price history):
-   *   5m  burst >= 2 normal minutes at 0:30: 83% win, ~15/day, entry ~69¢, +20% per $1 (turns.ts)
+   *   5m  burst >= 1 normal minute at 0:30 (each user's slider filters by size, BURST_LEVELS):
+   *       1x 74% win ~90/day +10% per $1 ... 2.5x 92% win ~7/day +36% (burstFloor.ts); only the
+   *       85c cap, no edge check (BurstRule.edgeCheck)
    *   15m model p >= 0.78, agree >= 65%, by 1:00: 76% win, ~10/day, entry ~70¢, +8% per $1 (frontier.ts)
    */
   callRules: {
-    '5m': { type: 'burst', atSec: 30, lateSec: 10, minZ: 2, sigmaMinutes: 30, winRate: 0.83, version: 'burst-z2' },
+    '5m': {
+      type: 'burst', atSec: 30, lateSec: 10, minZ: 1, sigmaMinutes: 30, winRate: 0.741, version: 'burst-z1',
+      exitZ: 2, exitMarksSec: [60, 120, 180, 240], edgeCheck: false,
+    },
     '15m': { type: 'model', minP: 0.78, minAgree: 0.65, latestSec: 60 },
   } as Record<'5m' | '15m', CallRule>,
   /** Below this win probability a call is graded D (logged, never shown). */

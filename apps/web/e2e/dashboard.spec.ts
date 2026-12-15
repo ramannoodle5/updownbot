@@ -33,7 +33,7 @@ test('dashboard renders tabs, chart canvas, and panel with fake gateway callout'
   await expect(page.getByRole('tab', { name: 'BTC 15m' })).toBeVisible();
   await expect(page.getByTestId('live-chart').locator('canvas').first()).toBeVisible();
   // A settled call is one tag: side, price paid (the 10 s fill), result.
-  await expect(markers(page)).toHaveAttribute('data-markers', 'UP 53¢ · WON +89%');
+  await expect(markers(page)).toHaveAttribute('data-markers', 'BUY UP 53¢ | SELL · WON');
   await expect(markers(page)).toHaveAttribute('data-price-to-beat', / est$/);
   await expect(page.getByText(DISCLAIMER).first()).toBeVisible();
 
@@ -79,8 +79,8 @@ test('dashboard renders tabs, chart canvas, and panel with fake gateway callout'
   await expect(page.getByRole('tab', { name: 'BTC 15m' })).not.toHaveAttribute('data-call', /.+/);
   await expect(panel.getByText('27 / 31 indicators')).toBeVisible();
   await expect(panel.getByRole('link', { name: /Open on Polymarket/ })).toHaveAttribute('href', `https://polymarket.com/event/${w.slug}`);
-  // The open call: a BUY tag with its price and a CLOSE tag at the window's close.
-  await expect(markers(page)).toHaveAttribute('data-markers', /^UP 53¢ · WON \+89%\|BUY UP 55¢ \| CLOSE \d{1,2}:\d\d [AP]M$/);
+  // The open call: a BUY tag with its price and a SELL tag at the window's close.
+  await expect(markers(page)).toHaveAttribute('data-markers', /^BUY UP 53¢ \| SELL · WON\|BUY UP 55¢ \| SELL \d{1,2}:\d\d [AP]M$/);
 
   // The price moves past the limit.
   gw.send({ t: 'scan', kind: '5m', agree: 25, total: 31, direction: 'UP', grade: 'A', askUp: 0.7, askDown: 0.31 });
@@ -99,13 +99,13 @@ test('dashboard renders tabs, chart canvas, and panel with fake gateway callout'
 
   // It settles.
   gw.send({ t: 'result', callId: w.slug, outcome: 'WIN' });
-  await expect(markers(page)).toHaveAttribute('data-markers', 'UP 53¢ · WON +89%|UP 55¢ · WON +82%');
+  await expect(markers(page)).toHaveAttribute('data-markers', 'BUY UP 53¢ | SELL · WON|BUY UP 55¢ | SELL · WON');
   await expect(page.getByRole('list', { name: 'Recent results' }).getByRole('listitem')).toHaveCount(2);
 
   // 15-second candles keep the markers.
   await page.getByRole('button', { name: '15s' }).click();
   await expect(page.getByRole('button', { name: '15s' })).toHaveAttribute('aria-pressed', 'true');
-  await expect(markers(page)).toHaveAttribute('data-markers', /WON \+82%/);
+  await expect(markers(page)).toHaveAttribute('data-markers', /BUY UP 55¢ \| SELL · WON/);
 
   // The other market keeps its own panel; the URL follows the tab.
   await page.getByRole('tab', { name: 'BTC 15m' }).click();
@@ -167,6 +167,41 @@ test('a reload keeps the active call (no lock-in nudge); unhealthy feeds show da
   await expect(panel.getByTestId('poly-now')).toHaveCount(0);
   gw.send({ t: 'health', healthy: true });
   await expect(page.getByTestId('live-status')).toHaveText('live');
+});
+
+test('an early SELL: the card says sell now and the chart marks the SELL, live and after a reload', async ({ page }) => {
+  const w = windowOf('5m');
+  gw.calls = [{ call: callFor(w), public: true, events: [] }];
+  await page.goto('/app');
+  const panel = page.getByTestId('callout-panel');
+  await expect(panel.getByTestId('trade-exit')).toContainText('Hold to');
+  gw.send({ t: 'event', callId: w.slug, type: 'EXIT', value: 0.41, ts: Math.floor(Date.now() / 1000) });
+  await expect(panel.getByRole('alert')).toContainText('SELL UP now');
+  await expect(panel.getByTestId('trade-exit')).toContainText('about 41¢');
+  await expect(markers(page)).toHaveAttribute('data-markers', /BUY UP 55¢ \| SELL 41¢$/);
+  gw.calls = [{ call: callFor(w), public: true, events: [{ type: 'EXIT', value: 0.41, ts: Math.floor(Date.now() / 1000) - 2 }] }];
+  await page.reload();
+  await expect(page.getByTestId('callout-panel').getByRole('alert')).toContainText('SELL UP now');
+});
+
+test('the burst slider: a 1.3x call shows at 1x and is gone at 2.5x, and the setting survives a reload', async ({ page }) => {
+  const w = windowOf('5m');
+  gw.calls = [{ call: callFor(w, { burstZ: 1.3 }), public: true, events: [] }];
+  await page.goto('/app');
+  const slider = page.getByRole('slider', { name: /burst size/i });
+  await expect(slider).toHaveValue('1');
+  await expect(page.getByTestId('callout-panel')).toBeVisible();
+  await expect(page.getByTestId('burst-stats')).toContainText('74%');
+  await slider.fill('2.5');
+  await expect(page.getByTestId('burst-stats')).toContainText('92%');
+  await expect(page.getByTestId('callout-panel')).toHaveCount(0);
+  await expect(markers(page)).toHaveAttribute('data-markers', '');
+  await page.reload();
+  await expect(page.getByRole('slider', { name: /burst size/i })).toHaveValue('2.5');
+  await expect(page.getByTestId('callout-panel')).toHaveCount(0);
+  // 15m has no burst: no slider there.
+  await page.getByRole('tab', { name: 'BTC 15m' }).click();
+  await expect(page.getByTestId('burst-slider')).toHaveCount(0);
 });
 
 test('on a phone the chart stacks above the panel and nothing overflows', async ({ page }) => {

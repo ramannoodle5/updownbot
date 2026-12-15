@@ -1,5 +1,5 @@
 import config, { type CallRule } from './config';
-import type { Burst } from './burst';
+import { burstWinRate, type Burst } from './burst';
 import type { Direction, Evaluation, Grade } from './evaluate';
 import { takerFee, worthIt } from './market';
 import type { MarketWindow } from './types';
@@ -15,6 +15,8 @@ export interface TickInput {
   bidCalled: number | null;
   /** 5m: the burst measured at the rule's second (null: none, or not measured). */
   burst?: Burst | null;
+  /** The call's early-exit rule fired at this tick (measured by the caller, BurstRule.exitZ). */
+  exitSignal?: boolean;
 }
 
 export type WindowPhase = 'WAITING' | 'SCANNING' | 'CALLED' | 'CLOSED';
@@ -34,6 +36,8 @@ export interface PublishedCall {
   priceToBeat: number;
   modelVersion: string;
   votes: Record<string, number>;
+  /** 5m burst calls: the burst's size in normal minutes (unsigned, 2 decimals); null otherwise. */
+  burstZ?: number | null;
 }
 
 export interface WindowState {
@@ -41,6 +45,8 @@ export interface WindowState {
   phase: WindowPhase;
   call: PublishedCall | null;
   lockedIn: boolean;
+  /** The call was sold early (EXIT sent): nothing more is sent for it. */
+  exited: boolean;
   lastHiddenSec: number | null;
   noCall: boolean;
   /**
@@ -58,11 +64,13 @@ export type EngineEvent =
   | { type: 'CALLOUT'; call: PublishedCall }
   | { type: 'HIDDEN'; window: MarketWindow; eval: Evaluation; reason: HiddenReason }
   | { type: 'LOCK_IN'; callId: string; bid: number }
+  /** Sell the called side now (the early exit fired); `bid` is its best bid when known. */
+  | { type: 'EXIT'; callId: string; bid: number | null }
   | { type: 'NO_CALL'; window: MarketWindow }
   | { type: 'CLOSED'; window: MarketWindow };
 
 export function initWindow(window: MarketWindow): WindowState {
-  return { window, phase: 'WAITING', call: null, lockedIn: false, lastHiddenSec: null, noCall: false, priceToBeat: null };
+  return { window, phase: 'WAITING', call: null, lockedIn: false, exited: false, lastHiddenSec: null, noCall: false, priceToBeat: null };
 }
 
 /**
@@ -95,7 +103,13 @@ export function stepWindow(
   if (s.phase === 'CALLED') {
     // Only ticks after the publish tick reach here.
     const call = s.call!;
-    // No "momentum turned" warning: a call stands until settlement (removed 2026-12-14).
+    // No "momentum turned" warning (removed 2026-12-14). The one early exit is the measured SELL rule.
+    if (state.exited) return { state, events };
+    if (inp.exitSignal) {
+      state.exited = true;
+      events.push({ type: 'EXIT', callId: call.id, bid: inp.bidCalled });
+      return { state, events };
+    }
     if (!state.lockedIn && inp.bidCalled !== null && inp.bidCalled >= config.lockInBid) {
       state.lockedIn = true;
       events.push({ type: 'LOCK_IN', callId: call.id, bid: inp.bidCalled });
@@ -122,7 +136,7 @@ export function stepWindow(
   // Only the market's call rule makes a call (config.callRules); every published call is A+.
   const sec = now - w.start;
   const ev = inp.eval;
-  let pick: { direction: Direction; grade: Grade; p: number; agree: number; reasons: string[]; votes: Record<string, number>; version: string; ev: Evaluation | null };
+  let pick: { direction: Direction; grade: Grade; p: number; agree: number; reasons: string[]; votes: Record<string, number>; version: string; ev: Evaluation | null; burstZ?: number };
   if (rule === 'grades') {
     if (!ev) return { state, events };
     if (ev.grade !== 'A+' && ev.grade !== 'A' && ev.grade !== 'B') {
@@ -141,7 +155,8 @@ export function stepWindow(
     const agree = Object.values(votes).filter((v) => v * sign >= config.minVoteAbs).length;
     const moves = Math.abs(b.z).toFixed(1);
     pick = {
-      direction: b.direction, grade: 'A+', p: rule.winRate, agree, votes, version: rule.version, ev,
+      direction: b.direction, grade: 'A+', p: burstWinRate(Math.abs(b.z)), agree, votes, version: rule.version, ev,
+      burstZ: Math.round(Math.abs(b.z) * 100) / 100,
       reasons: [
         `Bitcoin moved ${moves}× a normal minute ${b.direction === 'UP' ? 'up' : 'down'} in the last minute`,
         ...(ev && ev.direction === b.direction ? ev.reasons.slice(0, 2) : []),
@@ -163,6 +178,10 @@ export function stepWindow(
   if (ptb === null) return { state, events };
 
   const wi = worthIt(pick.p, ask, takerFee, w.kind); // the market's own minEdge
+  if (rule !== 'grades' && rule.type === 'burst' && rule.edgeCheck === false) {
+    wi.pass = ask <= config.maxAsk; // the price cap only
+    wi.maxPrice = config.maxAsk;
+  }
   if (!wi.pass) {
     if (pick.ev) emitHidden(state, events, pick.ev, ask > config.maxAsk ? 'maxAsk' : 'edge', now);
     return { state, events };
@@ -183,6 +202,7 @@ export function stepWindow(
     priceToBeat: ptb,
     modelVersion: pick.version,
     votes: { ...pick.votes },
+    burstZ: pick.burstZ ?? null,
   };
   state.call = call;
   state.phase = 'CALLED';

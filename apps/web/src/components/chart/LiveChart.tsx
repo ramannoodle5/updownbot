@@ -8,13 +8,17 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ResultSummary } from '../../../../engine/src/bus.ts';
 import { INTERVAL_SEC, type ChartInterval, type OHLCV } from '../../lib/bars';
-import { buildTrades, buyLabel, CHART_COLORS, chartPalette, closeLabel, settledLabel, toCandles, toVolume, tradesInRange, withAlpha, type ChartPalette } from '../../lib/chartData';
+import { buildTrades, buyLabel, CHART_COLORS, chartPalette, sellLabel, toCandles, toVolume, tradesInRange, withAlpha, type ChartPalette } from '../../lib/chartData';
 import { cn } from '../../lib/cn';
-import type { CallState } from '../../lib/live';
+import type { CallState, LiveEvent } from '../../lib/live';
 import { TradeTags } from './tradeTags';
 import { WindowLines } from './windowLines';
 
 export type { ChartInterval } from '../../lib/bars';
+
+const NO_EVENTS: LiveEvent[] = [];
+/** Up candles and buy volume in a trading chart's green (down candles stay the theme's red). */
+const CANDLE_UP = '#22C55E';
 
 export interface LiveChartProps {
   kind: MarketKind;
@@ -25,6 +29,8 @@ export interface LiveChartProps {
   priceToBeatEst: boolean;
   calls: CallState[];
   results: ResultSummary[];
+  /** Live call events (the early SELL). */
+  events?: LiveEvent[];
   className?: string;
 }
 
@@ -54,17 +60,18 @@ export function priceToBeatTitle(est: boolean): string {
 
 /**
  * Live BTC chart (lightweight-charts v5): candles, a buy (violet, up) vs sell (muted, down) volume
- * pane, the price-to-beat line, window start/close lines, and each call drawn as a trade: a BUY tag
- * on its candle, a zone on the winning side of the price to beat, and a CLOSE tag with the result.
+ * pane, the price-to-beat line, window start/close lines, and each call as a trading chart's
+ * signals: a green BUY label at its candle and a red SELL label where it ended (sold early, or held
+ * to the close).
  */
-export function LiveChart({ kind, bars, interval, window, priceToBeat, priceToBeatEst, calls, results, className }: LiveChartProps) {
+export function LiveChart({ kind, bars, interval, window, priceToBeat, priceToBeatEst, calls, results, events = NO_EVENTS, className }: LiveChartProps) {
   const el = useRef<HTMLDivElement>(null);
   const api = useRef<Api | null>(null);
   const [palette, setPalette] = useState<ChartPalette>(CHART_COLORS);
   const intervalSec = INTERVAL_SEC[interval];
   const trades = useMemo(
-    () => tradesInRange(buildTrades(calls, results, kind), bars, intervalSec),
-    [calls, results, intervalSec, kind, bars],
+    () => tradesInRange(buildTrades(calls, results, kind, events), bars, intervalSec),
+    [calls, results, intervalSec, kind, bars, events],
   );
 
   useEffect(() => {
@@ -95,22 +102,22 @@ export function LiveChart({ kind, bars, interval, window, priceToBeat, priceToBe
       localization: { timeFormatter: (t: Time) => (typeof t === 'number' ? hhmm(t, true) : '') },
     });
     const candles = chart.addSeries(CandlestickSeries, {
-      upColor: P.upSolid,
-      borderUpColor: P.up,
-      wickUpColor: P.up,
+      upColor: CANDLE_UP,
+      borderUpColor: CANDLE_UP,
+      wickUpColor: CANDLE_UP,
       downColor: P.down,
       borderDownColor: P.down,
       wickDownColor: P.down,
       priceFormat: { type: 'price', precision: 2, minMove: 0.01 },
     });
     const vol = { priceFormat: { type: 'volume' as const }, priceLineVisible: false, lastValueVisible: false };
-    const buy = chart.addSeries(HistogramSeries, { ...vol, color: withAlpha(P.upSolid, 0.7) }, 1);
+    const buy = chart.addSeries(HistogramSeries, { ...vol, color: withAlpha(CANDLE_UP, 0.6) }, 1);
     const sell = chart.addSeries(HistogramSeries, { ...vol, color: withAlpha(P.muted, 0.4) }, 1);
     chart.panes()[1]?.setStretchFactor(0.28);
     buy.priceScale().applyOptions({ scaleMargins: { top: 0.15, bottom: 0.05 } });
     const lines = new WindowLines(P);
     candles.attachPrimitive(lines);
-    const tags = new TradeTags(P);
+    const tags = new TradeTags();
     candles.attachPrimitive(tags);
     api.current = { chart, candles, buy, sell, tags, lines, ptb: null, drawn: null };
     return () => {
@@ -145,6 +152,9 @@ export function LiveChart({ kind, bars, interval, window, priceToBeat, priceToBe
     a.lines.set(window, bars, intervalSec);
   }, [bars, interval, intervalSec, window]);
 
+  // While a call is open its own line marks the price to beat, and the line's "price to beat" text
+  // would sit on top of the call's BUY tag (the call candle is at the right edge): the text goes.
+  const openCall = trades.some((t) => t.outcome === null && !t.exit);
   useEffect(() => {
     const a = api.current;
     if (!a) return;
@@ -155,15 +165,15 @@ export function LiveChart({ kind, bars, interval, window, priceToBeat, priceToBe
       lineWidth: 1,
       lineStyle: LineStyle.Dashed,
       axisLabelVisible: true,
-      title: priceToBeatTitle(priceToBeatEst),
+      title: openCall ? '' : priceToBeatTitle(priceToBeatEst),
     });
-  }, [priceToBeat, priceToBeatEst, palette]);
+  }, [priceToBeat, priceToBeatEst, palette, openCall]);
 
   useEffect(() => {
-    api.current?.tags.set(trades, bars, intervalSec, palette);
-  }, [trades, bars, intervalSec, palette]);
+    api.current?.tags.set(trades, bars, intervalSec);
+  }, [trades, bars, intervalSec]);
 
-  const tagText = trades.map((t) => (t.outcome === null ? `${buyLabel(t)} | ${closeLabel(t)}` : settledLabel(t))).join('|');
+  const tagText = trades.map((t) => `${buyLabel(t)} | ${sellLabel(t)}`).join('|');
 
   return (
     <div

@@ -34,7 +34,7 @@ function Toggle({ label, hint, on, disabled, onChange }: {
 }
 
 /** Sound in this tab, web push (works with the site closed) and an A+-only filter for both. */
-export function AlertSettings({ prefs, onChange }: { prefs: AlertPrefs; onChange: (p: AlertPrefs) => void }) {
+export function AlertSettings({ prefs, onChange, minBurst = 1 }: { prefs: AlertPrefs; onChange: (p: AlertPrefs) => void; minBurst?: number }) {
   const canPush = useClientValue(pushSupported, false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -43,7 +43,7 @@ export function AlertSettings({ prefs, onChange }: { prefs: AlertPrefs; onChange
     setBusy(true);
     setError(null);
     try {
-      if (on) await enablePush(aPlusOnly);
+      if (on) await enablePush(aPlusOnly, minBurst);
       else await disablePush();
       onChange({ ...prefs, push: on, aPlusOnly });
     } catch (e) {

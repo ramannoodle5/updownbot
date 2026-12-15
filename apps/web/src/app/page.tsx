@@ -12,6 +12,8 @@ import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
 import { Icon } from '../components/ui/Icon';
 import { Disclaimer } from '../components/ui/Disclaimer';
+import { Stat } from '../components/ui/Stat';
+import { burstLevel } from '@dexup/core';
 import { publicStatRows, recentPublicCalls } from '../lib/queries/public';
 import { recentBars } from '../lib/queries/market';
 import { getDb } from '../lib/db/client';
@@ -25,9 +27,10 @@ export default async function Home() {
       <Hero />
       <Section id="record" eyebrow="The record" title="Every call, graded on the real result">
         <p className="max-w-2xl text-muted">
-          These numbers come straight from the public record: every call DexUp has posted, settled on Polymarket’s own
-          result. Nothing is removed or edited.
+          First, what the 2.5× setting did on past windows. Below it, the public record: every call DexUp has posted,
+          settled on Polymarket’s own result. Nothing is removed or edited.
         </p>
+        <BurstHeadline />
         <div className="mt-8">
           <Suspense fallback={<StatsSkeleton />}>
             <HeadlineStats />
@@ -160,6 +163,27 @@ async function HeroLive() {
   );
 }
 
+/** The 2.5x burst setting's tested numbers (the app's slider goes from 1x to 2.5x). */
+const SHOWCASE_BURST = 2.5;
+
+function BurstHeadline() {
+  const l = burstLevel(SHOWCASE_BURST);
+  return (
+    <Card data-testid="burst-headline" className="mt-8 p-6 sm:p-8">
+      <p className="text-sm font-semibold text-text">5-min calls at the {SHOWCASE_BURST}× burst setting</p>
+      <div className="mt-5 grid gap-6 sm:grid-cols-3">
+        <Stat label="Won" value={`${(l.winRate * 100).toFixed(1)}%`} />
+        <Stat label="Calls a day" value={`~${Math.round(l.callsPerDay)}`} />
+        <Stat label="Profit per $1" value={`+${Math.round(l.profit * 100)}%`} hint="bought at the real price, held to the close" />
+      </div>
+      <p className="mt-5 text-xs leading-relaxed text-muted">
+        Tested on past windows (Dec 7–13, 2026) against Polymarket’s own results, not live calls. In the app you set the
+        burst yourself, from 1× to {SHOWCASE_BURST}×: a smaller burst means more calls and a lower win rate.
+      </p>
+    </Card>
+  );
+}
+
 async function HeadlineStats() {
   await connection();
   const db = getDb();
@@ -238,11 +262,11 @@ const FAQ = [
   },
   {
     q: 'Why only A+ calls?',
-    a: 'DexUp only posts its strongest setups. On 5-min markets that is a sharp one-minute burst at 0:30 into the window; on 15-min markets it is a very sure read in the first minute. Both won over 75% on past windows, and the track record shows how they are really doing.',
+    a: 'On 5-min markets a call is a sharp one-minute move at 0:30 into the window, and you choose how sharp with the burst slider: 1× gives about 90 calls a day that won 74% on past windows, 2.5× about 7 a day that won 92%. On 15-min markets it is a very sure read in the first minute, which won 76%. The track record shows how they are really doing.',
   },
   {
     q: 'Will a call ever switch sides?',
-    a: 'No. There is one call per window and it is never flipped or withdrawn. Each call shows where to buy and holds to the window’s close: on past calls, holding paid more than selling early.',
+    a: 'No. There is one call per window and it is never flipped. A 5-min call can say SELL early if Bitcoin turns hard against it; otherwise it holds to the window’s close.',
   },
   {
     q: 'Does DexUp trade for me?',

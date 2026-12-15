@@ -3,7 +3,7 @@ import {
   type Bar, type BookSnapshot, type DerivSnapshot, type EngineEvent, type Evaluation, type MarketKind,
   type MarketWindow, type ModelSpec, type PublishedCall, type Trade, type Venue, type WindowState,
   type PriceSource, BarAggregator, ExchangeClock, HISTORY_1M_BARS, avgFill, buildContext, config, evaluate, initWindow, modelHistory1m,
-  resample, stepWindow, takerFee, twap60, warmupStatus, windowFor, withHistory1m, worthIt, burstZ,
+  resample, stepWindow, takerFee, twap60, warmupStatus, windowFor, withHistory1m, worthIt, burstExit, burstMeasure,
   type Burst, type WarmupStatus,
 } from '@dexup/core';
 import { loadModel } from '@dexup/core/node';
@@ -41,7 +41,7 @@ export type HiddenRow = Parameters<typeof insertHidden>[1];
 export interface RunnerRepo {
   insertCallout(call: PublishedCall, isPublic: boolean): Promise<void>;
   setEntryFill(id: string, price: number, at: Date): Promise<boolean>;
-  insertEvent(calloutId: string, type: 'LOCK_IN', at: Date, value: number): Promise<void>;
+  insertEvent(calloutId: string, type: 'LOCK_IN' | 'EXIT', at: Date, value: number): Promise<void>;
   insertHidden(row: HiddenRow): Promise<void>;
   upsertBars1s(bars: BarRow[]): Promise<void>;
   insertBar1m(bar: BarRow): Promise<void>;
@@ -57,7 +57,7 @@ export interface RunnerRepo {
   /** The call already on record for a window (id = slug), e.g. published before a restart. */
   calloutById(id: string): Promise<CalloutRow | null>;
   /** Warnings and lock-in nudges already recorded for a call. */
-  calloutEvents(calloutId: string): Promise<{ type: 'WARNING' | 'LOCK_IN'; value: number; at: Date }[]>;
+  calloutEvents(calloutId: string): Promise<{ type: 'WARNING' | 'LOCK_IN' | 'EXIT'; value: number; at: Date }[]>;
   /** engine_state `feed_health`: last message epoch ms per venue. */
   setFeedHealth(lastSeen: Record<Venue, number | null>): Promise<void>;
   /** engine_state `engine_heartbeat`. */
@@ -80,7 +80,7 @@ export interface RunnerHooks {
    * window's market is known; `entryFill` is the stored 10 s fill, if any.
    */
   onResume?(call: PublishedCall, ctx: CalloutContext, entryFill: number | null): void;
-  onEvent?(callId: string, type: 'LOCK_IN', value: number): void;
+  onEvent?(callId: string, type: 'LOCK_IN' | 'EXIT', value: number): void;
   /** After every tick (shadow scalps step here). */
   onTick?(nowSec: number): void;
 }
@@ -155,6 +155,8 @@ interface Slot {
   gapMeasured: boolean;
   /** 5m burst rule: measured once at its second (undefined until then; null = no burst). */
   burst?: Burst | null;
+  /** Burst rule: the last exit mark (seconds into the window) already checked. */
+  exitChecked?: number;
   ptbEst: boolean;
   /**
    * The model's strike: twap60 of the (futures-priced) 1s bars at the window start, as in training.
@@ -556,14 +558,33 @@ export class Runner {
     // Measured on the bar of second start + atSec (the backtest's close at 0:30), once it exists.
     const at = w.start + (rule !== 'grades' && rule.type === 'burst' ? rule.atSec : 0);
     if (rule !== 'grades' && rule.type === 'burst' && slot.burst === undefined && (this.bars.at(-1)?.t ?? -Infinity) >= at) {
-      const z = nowSec - w.start <= rule.atSec + rule.lateSec ? burstZ(this.bars, rule.sigmaMinutes, at) : null;
-      slot.burst = z !== null && Math.abs(z) >= rule.minZ ? { direction: z > 0 ? 'UP' : 'DOWN', z } : null;
+      const b = nowSec - w.start <= rule.atSec + rule.lateSec ? burstMeasure(this.bars, rule.sigmaMinutes, at) : null;
+      const z = b?.z ?? null;
+      slot.burst = b !== null && Math.abs(b.z) >= rule.minZ ? { direction: b.z > 0 ? 'UP' : 'DOWN', z: b.z, sigma: b.sigma } : null;
       this.log(`burst ${w.slug}: ${z === null ? 'not measured (short history or late)' : `${z.toFixed(2)} normal minutes${slot.burst ? `: ${slot.burst.direction} call` : ', no call'}`}`);
+    }
+
+    // Early exit (SELL): at each exit mark, once its bar exists and only on time (as measured), check
+    // whether Bitcoin's last minute ran exitZ normal minutes against the call.
+    let exitSignal = false;
+    if (rule !== 'grades' && rule.type === 'burst' && rule.exitZ !== null && slot.burst && slot.state.phase === 'CALLED' && !slot.state.exited) {
+      const newest = this.bars.at(-1)?.t ?? -Infinity;
+      for (const mark of rule.exitMarksSec) {
+        if (mark <= (slot.exitChecked ?? 0) || newest < w.start + mark) continue;
+        slot.exitChecked = mark;
+        if (nowSec - (w.start + mark) > rule.lateSec) continue; // late (a feed gap): not measured
+        const fired = burstExit(this.bars, slot.burst, rule.exitZ, w.start + mark);
+        this.log(`exit check ${w.slug} at ${mark}s: ${fired === null ? 'not measured' : fired ? 'SELL' : 'hold'}`);
+        if (fired) {
+          exitSignal = true;
+          break;
+        }
+      }
     }
 
     const { state, events } = stepWindow(
       slot.state,
-      { nowSec, feedsHealthy, priceToBeat: ptb, eval: stepEval, askUp, askDown, bidCalled, burst: slot.burst ?? null },
+      { nowSec, feedsHealthy, priceToBeat: ptb, eval: stepEval, askUp, askDown, bidCalled, burst: slot.burst ?? null, exitSignal },
       spec.version,
     );
     slot.state = state;
@@ -655,7 +676,7 @@ export class Runner {
     try {
       // Old WARNING rows are history only: the warning is no longer sent or shown.
       sent = (await this.db(() => this.deps.repo.calloutEvents(row.id)))
-        .flatMap((e) => (e.type === 'LOCK_IN' ? [{ type: e.type, value: e.value, ts: Math.floor(e.at.getTime() / 1000) }] : []));
+        .flatMap((e) => (e.type === 'LOCK_IN' || e.type === 'EXIT' ? [{ type: e.type, value: e.value, ts: Math.floor(e.at.getTime() / 1000) }] : []));
     } catch (err) {
       this.log(`db calloutEvents ${row.id} failed (may repeat an alert): ${errMsg(err)}`);
     }
@@ -664,10 +685,12 @@ export class Runner {
       direction: row.direction as PublishedCall['direction'], grade: row.grade as PublishedCall['grade'],
       p: row.p, agree: row.agree, reasons: row.reasons, askAtPublish: row.askAtPublish, maxPrice: row.maxPrice,
       edge: row.edge, priceToBeat: row.priceToBeat, modelVersion: row.modelVersion, votes: row.votes,
+      burstZ: row.burstZ ?? null,
     };
     slot.state = {
       ...slot.state, phase: 'CALLED', call, priceToBeat: row.priceToBeat,
       lockedIn: sent.some((e) => e.type === 'LOCK_IN'),
+      exited: sent.some((e) => e.type === 'EXIT'),
     };
     slot.events = sent;
     slot.published = true;
@@ -733,12 +756,16 @@ export class Runner {
         this.track('insertHidden', () => repo.insertHidden(row));
         return;
       }
-      case 'LOCK_IN': {
+      case 'LOCK_IN':
+      case 'EXIT': {
         if (!slot.published) return; // a call that is not on record has no alerts
-        const value = e.bid;
+        // EXIT without a readable bid: the other side's ask implies it (0 = unknown, shown without a price).
+        const other = slot.state.call?.direction === 'UP' ? askDown : askUp;
+        const value = e.bid ?? (other === null ? 0 : Math.max(0.01, Math.round((1 - other) * 100) / 100));
+        if (e.type === 'EXIT') this.log(`SELL ${e.callId} at ${value}`);
         this.track('insertEvent', () => repo.insertEvent(e.callId, e.type, at, value));
         slot.events.push({ type: e.type, value, ts: nowSec });
-        this.deps.bus.publish({ t: 'event', callId: e.callId, type: e.type, value });
+        this.deps.bus.publish({ t: 'event', callId: e.callId, type: e.type, value, ts: nowSec });
         this.hook('onEvent', () => this.hooks.onEvent?.(e.callId, e.type, value));
         return;
       }

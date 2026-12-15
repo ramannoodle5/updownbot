@@ -27,6 +27,7 @@ export function calloutRow(over: Partial<CalloutRow> = {}): CalloutRow {
     resolvedAt: null,
     pnlUsd: null,
     public: true,
+    burstZ: null,
     ...over,
   };
 }

@@ -133,6 +133,7 @@ describe('stepWindow', () => {
       p: 0.72, agree: 0.81, reasons: ['a', 'b'], askAtPublish: 0.5,
       maxPrice: wi.maxPrice, edge: wi.edge, priceToBeat: 123.4, modelVersion: MV,
       votes: { rsi: 1, macd: -1 },
+      burstZ: null, // a model call has no burst size
     });
   });
 
@@ -264,7 +265,9 @@ describe('stepWindow', () => {
 });
 
 describe('stepWindow: live call rules (only A+ is published)', () => {
-  const burst5 = { type: 'burst', atSec: 30, lateSec: 10, minZ: 2, sigmaMinutes: 30, winRate: 0.83, version: 'burst-z2' } as const;
+  const burst5 = {
+    type: 'burst', atSec: 30, lateSec: 10, minZ: 2, sigmaMinutes: 30, winRate: 0.83, version: 'burst-z2', exitZ: 2, exitMarksSec: [60, 120, 180, 240],
+  } as const;
   const model15 = { type: 'model', minP: 0.78, minAgree: 0.65, latestSec: 60 } as const;
   const up = { direction: 'UP' as const, z: 2.4 };
 
@@ -273,12 +276,13 @@ describe('stepWindow: live call rules (only A+ is published)', () => {
     expect(types(r)).not.toContain('CALLOUT');
   });
 
-  it('5m: a burst at 0:30 publishes an A+ call its way, at the rule win rate', () => {
+  it('5m: a burst at 0:30 publishes an A+ call its way, with its size and the tested win rate for that size', () => {
     const r = stepWindow(initWindow(w5), tick(w5.start + 30, { eval: ev({ direction: 'DOWN', grade: 'C' }), burst: up }), MV, burst5);
     const c = callOf(r);
     expect(c.grade).toBe('A+');
     expect(c.direction).toBe('UP');
-    expect(c.p).toBe(0.83);
+    expect(c.p).toBe(0.868); // bursts of 2.25x or more (BURST_LEVELS)
+    expect(c.burstZ).toBe(2.4);
     expect(c.modelVersion).toBe('burst-z2');
     expect(c.reasons[0]).toMatch(/2\.4× a normal minute up/);
   });
@@ -293,7 +297,15 @@ describe('stepWindow: live call rules (only A+ is published)', () => {
     expect(types(stepWindow(initWindow(w5), tick(w5.start + 41, { burst: up }), MV, burst5))).not.toContain('CALLOUT');
   });
 
-  it('5m: an ask too high for 83% gives no call', () => {
+  it('5m without the price check: any ask up to the 85c cap publishes, with the cap as the buy-up-to price', () => {
+    const noCheck = { ...burst5, edgeCheck: false } as const;
+    const r = stepWindow(initWindow(w5), tick(w5.start + 30, { askUp: 0.84, burst: up }), MV, noCheck);
+    expect(callOf(r).askAtPublish).toBe(0.84);
+    expect(callOf(r).maxPrice).toBe(0.85);
+    expect(types(stepWindow(initWindow(w5), tick(w5.start + 30, { askUp: 0.86, burst: up }), MV, noCheck))).not.toContain('CALLOUT');
+  });
+
+  it('5m: an ask too high for the win rate gives no call', () => {
     const r = stepWindow(initWindow(w5), tick(w5.start + 30, { askUp: 0.84, burst: up }), MV, burst5);
     expect(types(r)).not.toContain('CALLOUT');
   });
@@ -308,6 +320,17 @@ describe('stepWindow: live call rules (only A+ is published)', () => {
     const ok = stepWindow(initWindow(w15), tick(w15.start + 60, { eval: ev({ p: 0.8, agree: 25, total: 31, grade: 'A' }) }), MV, model15);
     expect(callOf(ok).grade).toBe('A+');
     expect(callOf(ok).modelVersion).toBe(MV);
+  });
+
+  it('SELL: the exit signal sends one EXIT with the bid, then nothing more (no lock-in after it)', () => {
+    const called = stepWindow(initWindow(w5), tick(w5.start + 30, { burst: up }), MV, burst5).state;
+    const quiet = stepWindow(called, tick(w5.start + 60, { bidCalled: 0.6 }), MV, burst5);
+    expect(types(quiet)).toEqual([]);
+    const sell = stepWindow(quiet.state, tick(w5.start + 120, { bidCalled: 0.41, exitSignal: true }), MV, burst5);
+    expect(sell.events).toEqual([{ type: 'EXIT', callId: called.call!.id, bid: 0.41 }]);
+    expect(sell.state.exited).toBe(true);
+    const after = stepWindow(sell.state, tick(w5.start + 121, { bidCalled: 0.95, exitSignal: true }), MV, burst5);
+    expect(after.events).toEqual([]);
   });
 
   it('defaults to config.callRules', () => {

@@ -54,6 +54,8 @@ export interface TodayRow {
   outcome: 'WIN' | 'LOSS' | 'VOID' | null;
   publishedSec: number;
   public: boolean;
+  /** 5m burst calls: the burst's size (the burst slider filters on it); absent/null otherwise. */
+  burstZ?: number | null;
 }
 
 /** Only A+ calls are made and shown; older A/B rows are ignored. */
@@ -62,7 +64,7 @@ export type TodayStats = Record<'A+', { wins: number; settled: number }>;
 /** Server rows plus results that arrived live, once per call (a live outcome wins). */
 export function mergeTodayRows(server: readonly TodayRow[], live: readonly ResultSummary[]): TodayRow[] {
   const byId = new Map<string, TodayRow>(server.map((r) => [r.id, r]));
-  for (const r of live) byId.set(r.id, { id: r.id, grade: r.grade, outcome: r.outcome, publishedSec: r.publishedSec, public: r.public });
+  for (const r of live) byId.set(r.id, { id: r.id, grade: r.grade, outcome: r.outcome, publishedSec: r.publishedSec, public: r.public, burstZ: r.burstZ ?? null });
   return [...byId.values()];
 }
 

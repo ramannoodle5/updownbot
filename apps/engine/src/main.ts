@@ -143,7 +143,11 @@ async function main(): Promise<void> {
     localViewer: process.env.LOCAL_VIEWER === 'admin' ? 'admin' : null,
     planFor: (userId) => repo.planFor(db, userId),
     snapshotState: () => runner.snapshotState(),
-    recentResults: async (opts) => (await repo.recentResults(db, opts)).map(toResultSummary),
+    recentResults: async (opts) => {
+      const rows = await repo.recentResults(db, opts);
+      const exits = await repo.calloutExits(db, rows.map((r) => r.id));
+      return rows.map((r) => toResultSummary(r, exits.get(r.id) ?? null));
+    },
     callInfo: async (id) => {
       const row = await repo.calloutById(db, id);
       return row ? { publishedSec: Math.floor(row.publishedAt.getTime() / 1000), public: row.public } : null;

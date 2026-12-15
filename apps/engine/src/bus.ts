@@ -32,7 +32,8 @@ export type LiveMessage =
     }
   /** `public` is false in paper mode (PUBLIC_MODE != 'true'): admins only. */
   | { t: 'callout'; call: PublishedCall; public: boolean }
-  | { t: 'event'; callId: string; type: 'LOCK_IN'; value: number }
+  /** LOCK_IN: the called side is near $1 (hold). EXIT: sell it now (the early exit fired); `ts` = when. */
+  | { t: 'event'; callId: string; type: CallEventType; value: number; ts?: number }
   /** `summary` (from the resolver) lets a browser list a result whose call it never saw. */
   | { t: 'result'; callId: string; outcome: 'WIN' | 'LOSS' | 'VOID'; summary?: ResultSummary }
   | { t: 'health'; healthy: boolean };
@@ -43,9 +44,11 @@ export interface WindowInfo {
   priceToBeatEst: boolean;
 }
 
-/** A lock-in nudge already sent for a call (`ts` in unix seconds). */
+export type CallEventType = 'LOCK_IN' | 'EXIT';
+
+/** An event already sent for a call (`ts` in unix seconds). */
 export interface SentEvent {
-  type: 'LOCK_IN';
+  type: CallEventType;
   value: number;
   ts: number;
 }
@@ -75,13 +78,17 @@ export interface ResultSummary {
   outcome: 'WIN' | 'LOSS' | 'VOID';
   pnlUsd: number | null;
   public: boolean;
+  /** 5m burst calls: the burst's size (the slider filters on it); null for model calls. */
+  burstZ?: number | null;
+  /** Sold early (the EXIT event): when, and the called side's bid then. Absent: held to the close. */
+  exit?: { ts: number; value: number } | null;
 }
 
 /** 'free' means "no active subscription" (there is no free tier; such sockets are refused with 4402). */
 export type Plan = 'free' | 'pro';
 
 /** A settled callout row as a ResultSummary (outcome must be set). */
-export function toResultSummary(r: CalloutRow): ResultSummary {
+export function toResultSummary(r: CalloutRow, exit: ResultSummary['exit'] = null): ResultSummary {
   return {
     id: r.id,
     kind: r.kind as ResultSummary['kind'],
@@ -98,6 +105,8 @@ export function toResultSummary(r: CalloutRow): ResultSummary {
     outcome: r.outcome!,
     pnlUsd: r.pnlUsd,
     public: r.public,
+    burstZ: r.burstZ ?? null,
+    exit,
   };
 }
 

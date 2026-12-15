@@ -1,6 +1,7 @@
 import { resample, type Bar, type Direction, type MarketKind, type MarketWindow, type PublishedCall } from '@dexup/core';
 import { useEffect, useMemo, useReducer, useState } from 'react';
 import type { LiveMessage, Plan, ResultSummary, WindowInfo } from '../../../engine/src/bus.ts';
+import { burstShown } from './burst';
 import { LiveConnection, type GatewayMessage, type LiveStatus } from './liveSocket';
 import { createSupabaseBrowser } from './supabase/client';
 
@@ -28,8 +29,12 @@ export interface CallState {
 
 export interface LiveEvent {
   callId: string;
-  type: 'LOCK_IN';
+  /** LOCK_IN: near $1, hold. EXIT: sell now (the early exit fired). */
+  type: 'LOCK_IN' | 'EXIT';
+  /** The called side's bid then (0 = unknown). */
   value: number;
+  /** When it was sent (unix s); unset from an older engine. */
+  ts?: number;
 }
 
 /** Everything the gateway has told this tab, for both markets. */
@@ -137,7 +142,7 @@ export function reduceLive(s: LiveState, msg: LiveAction): LiveState {
       const windows: LiveState['windows'] = {};
       for (const w of msg.windows) windows[w.window.kind] = w;
       // Events already sent for these calls, so banners survive a reload or reconnect.
-      const sent = msg.calls.flatMap((c) => (c.events ?? []).map((e) => ({ callId: c.call.id, type: e.type, value: e.value })));
+      const sent = msg.calls.flatMap((c) => (c.events ?? []).map((e) => ({ callId: c.call.id, type: e.type, value: e.value, ts: e.ts })));
       return {
         ...s,
         ready: true,
@@ -183,7 +188,7 @@ export function reduceLive(s: LiveState, msg: LiveAction): LiveState {
       return { ...s, calls: withOfficialStrike(tail(calls, CALLS_CAP), s.windows) };
     }
     case 'event': {
-      const e = { callId: msg.callId, type: msg.type, value: msg.value };
+      const e = { callId: msg.callId, type: msg.type, value: msg.value, ts: msg.ts ?? Math.floor(Date.now() / 1000) };
       if (s.events.some((x) => sameEvent(x, e))) return s;
       return { ...s, events: addEvents(s.events, [e]) };
     }
@@ -228,10 +233,16 @@ export interface LiveView {
   callByKind: Partial<Record<MarketKind, Direction>>;
 }
 
-export function selectLive(s: LiveState, kind: MarketKind): LiveView {
+/**
+ * The view for one market. `minBurst` is the user's burst slider: 5m burst calls (and their
+ * results) smaller than it are left out everywhere, as if the bot had not called them.
+ */
+export function selectLive(s: LiveState, kind: MarketKind, minBurst = 0): LiveView {
   const w = s.windows[kind] ?? null;
   const slug = w?.window.slug;
-  const activeCall = slug ? s.calls.find((c) => c.call.window.slug === slug) ?? null : null;
+  const calls = minBurst > 0 ? s.calls.filter((c) => burstShown(c.call.burstZ, minBurst)) : s.calls;
+  const results = minBurst > 0 ? s.results.filter((r) => burstShown(r.burstZ, minBurst)) : s.results;
+  const activeCall = slug ? calls.find((c) => c.call.window.slug === slug) ?? null : null;
   return {
     plan: s.plan,
     ready: s.ready,
@@ -244,17 +255,17 @@ export function selectLive(s: LiveState, kind: MarketKind): LiveView {
     bars15s: s.bars15s,
     activeCall,
     events: activeCall ? s.events.filter((e) => e.callId === activeCall.call.id) : [],
-    calls: s.calls,
-    results: s.results,
+    calls,
+    results,
     scan: s.scan[kind] ?? null,
-    callByKind: callByKind(s),
+    callByKind: callByKind(s, calls),
   };
 }
 
-function callByKind(s: LiveState): Partial<Record<MarketKind, Direction>> {
+function callByKind(s: LiveState, calls: readonly CallState[]): Partial<Record<MarketKind, Direction>> {
   const out: Partial<Record<MarketKind, Direction>> = {};
   for (const [k, w] of Object.entries(s.windows) as [MarketKind, WindowInfo][]) {
-    const c = s.calls.find((x) => x.call.window.slug === w.window.slug);
+    const c = calls.find((x) => x.call.window.slug === w.window.slug);
     if (c) out[k] = c.call.direction;
   }
   return out;
@@ -281,7 +292,7 @@ export interface LiveHook extends LiveView {
  * backoff, and keeps the live state for both markets. `kind` only picks the slice to return, so
  * switching markets never reconnects.
  */
-export function useLive(kind: MarketKind, url: string): LiveHook {
+export function useLive(kind: MarketKind, url: string, minBurst = 0): LiveHook {
   const [state, dispatch] = useReducer(reduceLive, initialLive);
   const [status, setStatus] = useState<LiveStatus>('connecting');
   const [authFailed, setAuthFailed] = useState(false);
@@ -302,6 +313,6 @@ export function useLive(kind: MarketKind, url: string): LiveHook {
     return () => conn.stop();
   }, [url]);
 
-  const view = useMemo(() => selectLive(state, kind), [state, kind]);
+  const view = useMemo(() => selectLive(state, kind, minBurst), [state, kind, minBurst]);
   return { ...view, status, authFailed, freshCallIds: fresh };
 }

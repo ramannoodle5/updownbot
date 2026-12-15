@@ -17,8 +17,8 @@ export type { Grade, Direction, Evaluation } from './evaluate';
 export { takerFee, worthIt, avgFill, minEdgeFor } from './market';
 export type { Level } from './market';
 export { initWindow, stepWindow } from './state';
-export { burstSignal, burstZ } from './burst';
-export type { Burst, BurstRule } from './burst';
+export { BURST_LEVELS, burstExit, burstLevel, burstMeasure, burstSignal, burstWinRate, burstZ } from './burst';
+export type { Burst, BurstLevel, BurstRule } from './burst';
 export type {
   TickInput,
   WindowPhase,

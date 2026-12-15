@@ -1,5 +1,5 @@
 import type { PublishedCall, Venue } from '@dexup/core';
-import { and, asc, desc, eq, gte, isNotNull, isNull, lt, lte, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, lte, sql } from 'drizzle-orm';
 import type { Db } from './client.ts';
 import {
   bars1m, bars1s, calloutEvents, callouts, dailyHashes, engineState, hiddenSignals, marketSettlements, profiles, pushSubscriptions, scalpResults,
@@ -28,6 +28,7 @@ export async function insertCallout(db: Db, call: PublishedCall, isPublic: boole
     modelVersion: call.modelVersion,
     votes: call.votes,
     public: isPublic,
+    burstZ: call.burstZ ?? null,
   });
 }
 
@@ -54,7 +55,7 @@ export async function recordSettlement(db: Db, slug: string, priceToBeat: number
   await db.insert(marketSettlements).values({ slug, priceToBeat, finalPrice }).onConflictDoNothing();
 }
 
-export async function insertEvent(db: Db, calloutId: string, type: 'LOCK_IN', at: Date, value: number): Promise<void> {
+export async function insertEvent(db: Db, calloutId: string, type: 'LOCK_IN' | 'EXIT', at: Date, value: number): Promise<void> {
   await db.insert(calloutEvents).values({ calloutId, type, at, value });
 }
 
@@ -171,10 +172,11 @@ function effectivePlan(plan: string | null, planUntil: Date | null, now: Date): 
 
 /** Every push subscription with its owner's effective plan. */
 export async function pushTargets(db: Db, now = new Date()): Promise<{
-  endpoint: string; keys: { p256dh: string; auth: string }; aPlusOnly: boolean; userId: string; plan: 'free' | 'pro';
+  endpoint: string; keys: { p256dh: string; auth: string }; aPlusOnly: boolean; minBurst: number; userId: string; plan: 'free' | 'pro';
 }[]> {
   const r = await db.select({
     endpoint: pushSubscriptions.endpoint, keys: pushSubscriptions.keys, aPlusOnly: pushSubscriptions.aPlusOnly,
+    minBurst: pushSubscriptions.minBurst,
     userId: pushSubscriptions.userId, plan: profiles.plan, planUntil: profiles.planUntil,
   }).from(pushSubscriptions).leftJoin(profiles, eq(profiles.userId, pushSubscriptions.userId))
     .orderBy(asc(pushSubscriptions.id));
@@ -208,9 +210,20 @@ export async function setDailyHashUrl(db: Db, day: string, url: string): Promise
 }
 
 /** A call's recorded alerts, oldest first (a resume restores them, so none repeats). Old rows may hold WARNING. */
-export async function calloutEventList(db: Db, calloutId: string): Promise<{ type: 'WARNING' | 'LOCK_IN'; value: number; at: Date }[]> {
+export async function calloutEventList(db: Db, calloutId: string): Promise<{ type: 'WARNING' | 'LOCK_IN' | 'EXIT'; value: number; at: Date }[]> {
   return db.select({ type: calloutEvents.type, value: calloutEvents.value, at: calloutEvents.at })
     .from(calloutEvents).where(eq(calloutEvents.calloutId, calloutId)).orderBy(asc(calloutEvents.at), asc(calloutEvents.id));
+}
+
+/** The early exit (first EXIT event) of each of these calls that has one: when (unix s) and the bid. */
+export async function calloutExits(db: Db, calloutIds: readonly string[]): Promise<Map<string, { ts: number; value: number }>> {
+  const out = new Map<string, { ts: number; value: number }>();
+  if (calloutIds.length === 0) return out;
+  const rows = await db.select({ id: calloutEvents.calloutId, value: calloutEvents.value, at: calloutEvents.at })
+    .from(calloutEvents).where(and(inArray(calloutEvents.calloutId, [...calloutIds]), eq(calloutEvents.type, 'EXIT')))
+    .orderBy(asc(calloutEvents.at), asc(calloutEvents.id));
+  for (const r of rows) if (!out.has(r.id)) out.set(r.id, { ts: Math.floor(r.at.getTime() / 1000), value: r.value });
+  return out;
 }
 
 /** Stored daily hashes whose GitHub commit has not succeeded yet, oldest first. */

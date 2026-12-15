@@ -36,6 +36,8 @@ export const callouts = pgTable('callouts', {
   resolvedAt: ts('resolved_at'),
   pnlUsd: doublePrecision('pnl_usd'),
   public: boolean('public').notNull(),
+  /** 5m burst calls: the burst's size in normal minutes (unsigned); null for model calls. */
+  burstZ: doublePrecision('burst_z'),
 }, (t) => [index('callouts_published_at_idx').on(t.publishedAt), index('callouts_pending_idx').on(t.windowEnd)]);
 
 /**
@@ -53,8 +55,8 @@ export const marketSettlements = pgTable('market_settlements', {
 export const calloutEvents = pgTable('callout_events', {
   id: serial('id').primaryKey(),
   calloutId: text('callout_id').notNull(),
-  /** Only LOCK_IN is written now; WARNING rows are history (the warning was removed 2026-12-14). */
-  type: text('type').$type<'WARNING' | 'LOCK_IN'>().notNull(),
+  /** LOCK_IN and EXIT (sell early) are written now; WARNING rows are history (removed 2026-12-14). */
+  type: text('type').$type<'WARNING' | 'LOCK_IN' | 'EXIT'>().notNull(),
   at: ts('at').notNull(),
   value: doublePrecision('value').notNull(),
 });
@@ -114,6 +116,8 @@ export const pushSubscriptions = pgTable('push_subscriptions', {
   endpoint: text('endpoint').notNull().unique(),
   keys: jsonb('keys').$type<{ p256dh: string; auth: string }>().notNull(),
   aPlusOnly: boolean('a_plus_only').notNull().default(false),
+  /** The user's burst slider: 5m burst calls smaller than this send no push. */
+  minBurst: doublePrecision('min_burst').notNull().default(1),
 });
 
 export const engineState = pgTable('engine_state', {

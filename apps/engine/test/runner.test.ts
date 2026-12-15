@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import {
-  type Bar, type Level, type MarketKind, type MarketWindow, type ModelSpec, type PublishedCall, type Trade, type Venue, ExchangeClock, V0_MODEL, burstZ, config, twap60,
+  type Bar, type Level, type MarketKind, type MarketWindow, type ModelSpec, type PublishedCall, type Trade, type Venue, ExchangeClock, V0_MODEL, burstWinRate, burstZ, config, twap60,
 } from '@dexup/core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { makeBars } from '../../../packages/core/test/fixtures.ts';
@@ -1016,6 +1016,13 @@ function burstUp(): Bar[] {
   return [...chop, ...makeBars({ n: 300, drift: 3.0, buyShare: 0.7, seed: 12, volPerSec: 6, t0: end.t + 1, p0: end.c })];
 }
 
+/** burstUp's first minute up, then Bitcoin falls hard: the early-exit (SELL) fixture. */
+function burstThenDrop(): Bar[] {
+  const up = burstUp().filter((b) => b.t < OPEN + 60);
+  const end = up[up.length - 1]!;
+  return [...up, ...makeBars({ n: 240, drift: -6.0, buyShare: 0.3, seed: 13, volPerSec: 6, t0: end.t + 1, p0: end.c })];
+}
+
 describe('live 5m burst rule', () => {
   it('measures the burst once at 0:30 and publishes an A+ call its way', async () => {
     config.callRules = { ...liveRules };
@@ -1025,10 +1032,44 @@ describe('live 5m burst rule', () => {
       const r = setup({});
       await r.play(bars, OPEN, OPEN + 60, r.fiveMinCalled);
       const call = r.callouts().find((c) => c.window.kind === '5m');
-      expect(call).toMatchObject({ direction: 'UP', grade: 'A+', modelVersion: 'burst-z2', p: 0.83 });
+      expect(call).toMatchObject({ direction: 'UP', grade: 'A+', modelVersion: 'burst-z1' });
+      expect(call!.burstZ).toBeGreaterThan(2);
+      expect(call!.p).toBe(burstWinRate(call!.burstZ!));
       expect(call!.publishedSec).toBeGreaterThanOrEqual(OPEN + 30);
       expect(call!.publishedSec).toBeLessThanOrEqual(OPEN + 40);
       expect(r.logs.some((l) => /^burst btc-updown-5m-\d+: [\d.]+ normal minutes: UP call$/.test(l) && l.includes(`${OPEN}`))).toBe(true);
+      r.runner.stop();
+    } finally {
+      config.callRules = { '5m': 'grades', '15m': 'grades' };
+    }
+  });
+
+  it('SELL: a hard turn against the call at an exit mark sends one EXIT (stored, on the bus, logged)', async () => {
+    config.callRules = { ...liveRules };
+    try {
+      const r = setup({});
+      await r.play(burstThenDrop(), OPEN, OPEN + 150, () => r.msgs.some((m) => m.t === 'event' && m.type === 'EXIT'));
+      const slug = `btc-updown-5m-${OPEN}`;
+      const exits = r.msgs.filter((m) => m.t === 'event' && m.type === 'EXIT');
+      expect(exits).toHaveLength(1);
+      expect(exits[0]).toMatchObject({ callId: slug, type: 'EXIT' });
+      expect((exits[0] as { ts?: number }).ts).toBeGreaterThanOrEqual(OPEN + 120);
+      expect(r.db.of('insertEvent').filter(([, type]) => type === 'EXIT').map(([id]) => id)).toEqual([slug]);
+      expect(r.logs.some((l) => l === `exit check ${slug} at 60s: hold`)).toBe(true);
+      expect(r.logs.some((l) => l === `exit check ${slug} at 120s: SELL`)).toBe(true);
+      r.runner.stop();
+    } finally {
+      config.callRules = { '5m': 'grades', '15m': 'grades' };
+    }
+  });
+
+  it('no SELL while the call keeps going its way', async () => {
+    config.callRules = { ...liveRules };
+    try {
+      const r = setup({});
+      await r.play(burstUp(), OPEN, OPEN + 130);
+      expect(r.callouts().some((c) => c.window.kind === '5m')).toBe(true);
+      expect(r.msgs.filter((m) => m.t === 'event' && m.type === 'EXIT')).toEqual([]);
       r.runner.stop();
     } finally {
       config.callRules = { '5m': 'grades', '15m': 'grades' };
