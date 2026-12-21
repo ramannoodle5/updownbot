@@ -1,0 +1,24 @@
+{
+  "name": "dexup",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc -p packages/core --noEmit && tsc -p apps/engine --noEmit && tsc -p apps/backtest --noEmit && tsc -p apps/web --noEmit --incremental false && tsc -p scripts --noEmit",
+    "db:migrate": "tsx apps/engine/src/db/migrate.ts",
+    "engine": "tsx apps/engine/src/main.ts",
+    "web:dev": "npm run -w web dev",
+    "web:build": "npm run -w web build",
+    "smoke": "tsx scripts/smoke.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}
